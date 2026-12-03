@@ -22,6 +22,17 @@ const actorName = (user) =>
 
 const currentYear = () => new Date().getFullYear();
 
+const ALLOWED_SEQUENCES = new Set(['grn_number_seq', 'delivery_challan_number_seq', 'dc_number_seq']);
+
+const ensureNumberSequence = async (sequenceName) => {
+  if (!ALLOWED_SEQUENCES.has(sequenceName)) return;
+  if (typeof prisma.$executeRawUnsafe === 'function') {
+    await prisma.$executeRawUnsafe(
+      `CREATE SEQUENCE IF NOT EXISTS "${sequenceName}" START WITH 1 INCREMENT BY 1`,
+    );
+  }
+};
+
 const nextNumber = async (tx, sequenceName, prefix) => {
   const rows = await tx.$queryRawUnsafe(`SELECT nextval('${sequenceName}')::int AS value`);
   const value = Number(rows?.[0]?.value || 1);
@@ -1181,6 +1192,7 @@ class MatchingService {
     if (!po) throw new ApiError(404, 'Purchase order not found.');
     const lineItems = resolvePurchaseOrderLineItems(po, payload.lineItems, 'GRN');
     const itemTotals = sumLineItems(lineItems);
+    await ensureNumberSequence('grn_number_seq');
 
     return prisma.$transaction(async (tx) => {
       const grnNumber = await nextNumber(tx, 'grn_number_seq', 'GRN');
@@ -1368,6 +1380,7 @@ class MatchingService {
     }
     const lineItems = resolvePurchaseOrderLineItems(po, payload.lineItems, 'Delivery Challan');
     const itemTotals = sumLineItems(lineItems);
+    await ensureNumberSequence('delivery_challan_number_seq');
 
     return prisma.$transaction(async (tx) => {
       const challanNumber = await nextNumber(tx, 'delivery_challan_number_seq', 'DC');

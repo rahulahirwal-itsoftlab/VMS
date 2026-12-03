@@ -483,6 +483,11 @@ class VendorService {
 
     return {
       ...result,
+      vendors: (result.vendors || []).map((vendor) => ({
+        ...vendor,
+        approvalReadiness: getVendorApprovalReadiness(vendor),
+        pendingChangeSummary: vendor.pending_changes || null,
+      })),
       page,
       limit,
       totalPages: Math.ceil(result.total / limit),

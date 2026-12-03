@@ -725,8 +725,8 @@ export const compareThreeWayDocuments = ({
     );
   }
 
-  const poHeaderGstRaw = po?.gst_amount ?? poTaxSummary.gstAmount;
-  const invHeaderGstRaw = invTaxSummary.gstAmount ?? invoice.gst_amount;
+  const poHeaderGstRaw = po?.gst_amount ?? poTaxSummary.gstAmount ?? poTaxSummary.totalGst;
+  const invHeaderGstRaw = invTaxSummary.gstAmount ?? invTaxSummary.totalGst ?? invoice.gst_amount;
   if (!isMissing(poHeaderGstRaw) || !isMissing(invHeaderGstRaw)) {
     const expHeaderGstPaise = Math.round(toPaise(poHeaderGstRaw) * headerRatio);
     const actualHeaderGstPaise = toPaise(invHeaderGstRaw);
@@ -743,17 +743,25 @@ export const compareThreeWayDocuments = ({
   }
 
   // Header CGST/SGST/IGST comparison if defined on either header
-  for (const [taxKey, fieldName, labelText] of [
-    ['cgst', 'cgst', 'CGST'],
-    ['sgst', 'sgst', 'SGST'],
-    ['igst', 'igst', 'IGST'],
+  const readSummaryTaxValue = (summary, keys) => {
+    for (const key of keys) {
+      if (!isMissing(summary[key])) return summary[key];
+    }
+    return undefined;
+  };
+  for (const [taxKeys, fieldName, labelText] of [
+    [['cgst', 'cgstTotal', 'cgstAmount'], 'cgst', 'CGST'],
+    [['sgst', 'sgstTotal', 'sgstAmount'], 'sgst', 'SGST'],
+    [['igst', 'igstTotal', 'igstAmount'], 'igst', 'IGST'],
   ]) {
+    const poTaxVal = readSummaryTaxValue(poTaxSummary, taxKeys);
+    const invTaxVal = readSummaryTaxValue(invTaxSummary, taxKeys);
     if (
-      (!isMissing(poTaxSummary[taxKey]) || !isMissing(invTaxSummary[taxKey])) &&
+      (!isMissing(poTaxVal) || !isMissing(invTaxVal)) &&
       !results.some((r) => r.field === fieldName)
     ) {
-      const expPaise = Math.round(toPaise(poTaxSummary[taxKey]) * headerRatio);
-      const actPaise = toPaise(invTaxSummary[taxKey]);
+      const expPaise = Math.round(toPaise(poTaxVal) * headerRatio);
+      const actPaise = toPaise(invTaxVal);
       if (!samePaise(actPaise, expPaise)) {
         check(
           fieldName,

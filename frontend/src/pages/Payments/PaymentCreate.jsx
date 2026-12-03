@@ -1,7 +1,7 @@
 import { ArrowLeft, Search, AlertCircle, CheckCircle, FileText, User, ShoppingBag, Receipt, Lock } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useState, useEffect } from "react";
-import { getInvoices } from "../../services/invoiceService";
+// Eligible payment requests come strictly from /v1/payments/eligible-invoices
 import { createPayment, getPaymentCreationStats, getEligibleInvoices, getPaymentStoreData } from "../../services/paymentService";
 import { toast } from "sonner";
 import { RequiredLabel, ValidationSummary } from "../../components/common/FormValidation";
@@ -44,6 +44,7 @@ const PaymentCreate = () => {
   const [approvedInvoices, setApprovedInvoices] = useState([]);
   const [creationStats, setCreationStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [validationErrors, setValidationErrors] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedInstallmentId, setSelectedInstallmentId] = useState("");
@@ -102,7 +103,7 @@ const PaymentCreate = () => {
         return;
       }
       let invoices = await getEligibleInvoices();
-      if (!invoices || invoices.length === 0) invoices = await getInvoices({ eligibleForPayment: true });
+      // Eligible invoices strictly require MATCHED 3-Way Match & APPROVED Payment Approval
       setApprovedInvoices(invoices || []);
     } catch (err) {
       console.error(err);
@@ -161,9 +162,15 @@ const PaymentCreate = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
 
     if (!selectedInvoice) {
       toast.error("Please select a valid invoice first.");
+      return;
+    }
+
+    if ((selectedInvoice.paymentApprovalStatus || "").toUpperCase() !== "APPROVED") {
+      toast.error("Payment blocked: Approved Payment Approval is required before creating a payment.");
       return;
     }
 
@@ -231,6 +238,7 @@ const PaymentCreate = () => {
     }
 
     try {
+      setSubmitting(true);
       const payload = {
         invoiceId: formData.invoiceId,
         installmentId: selectedInstallmentId || undefined,
@@ -246,11 +254,14 @@ const PaymentCreate = () => {
         await loadInvoices();
         setFormData((prev) => ({ ...prev, paymentMethod: "", referenceNo: "", notes: "" }));
       } else {
+        await loadStats();
         navigate("/payments");
       }
     } catch (err) {
       console.error(err);
       toast.error(err?.response?.data?.message || "Failed to record payment");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -606,10 +617,17 @@ const PaymentCreate = () => {
               <div className="flex gap-4 pt-4 border-t border-slate-100">
                 <button
                   type="submit"
-                  disabled={!selectedInvoice || (selectedInvoice.threeWayMatchStatus || "").toUpperCase() !== "MATCHED"}
+                  disabled={
+                    submitting ||
+                    !selectedInvoice ||
+                    (selectedInvoice.threeWayMatchStatus || "").toUpperCase() !== "MATCHED" ||
+                    (selectedInvoice.paymentApprovalStatus || "").toUpperCase() !== "APPROVED"
+                  }
                   className="flex-1 rounded-lg bg-blue-600 py-3 text-center font-medium text-white transition hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isStoreContinuation && selectedInvoice?.poPaymentType === "INSTALLMENT" ? "Pay Installment" : "Record Payment Payout"}
+                  {submitting
+                    ? "Recording Payment..."
+                    : (isStoreContinuation && selectedInvoice?.poPaymentType === "INSTALLMENT" ? "Pay Installment" : "Record Payment Payout")}
                 </button>
                 <button
                   type="button"
@@ -660,6 +678,25 @@ const PaymentCreate = () => {
               <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
                 <h3 className="font-semibold text-slate-900 text-sm uppercase tracking-wider text-slate-500">Validation Checks</h3>
                 
+                {/* Payment Approval Check */}
+                <div className="flex items-start gap-3 p-3 rounded-lg bg-slate-50">
+                  {(selectedInvoice.paymentApprovalStatus || "").toUpperCase() === "APPROVED" ? (
+                    <CheckCircle className="text-emerald-600 mt-0.5" size={18} />
+                  ) : (
+                    <AlertCircle className="text-rose-600 mt-0.5" size={18} />
+                  )}
+                  <div>
+                    <span className="block text-sm font-medium text-slate-900">Payment Approval Status</span>
+                    <strong className={`text-xs uppercase px-2 py-0.5 rounded-full inline-block mt-1 ${
+                      (selectedInvoice.paymentApprovalStatus || "").toUpperCase() === "APPROVED"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-rose-100 text-rose-800"
+                    }`}>
+                      {selectedInvoice.paymentApprovalStatus || "PENDING"}
+                    </strong>
+                  </div>
+                </div>
+
                 {/* 3-Way Matching Check */}
                 <div className="flex items-start gap-3 p-3 rounded-lg bg-slate-50">
                   {(selectedInvoice.threeWayMatchStatus || "").toUpperCase() === "MATCHED" ? (

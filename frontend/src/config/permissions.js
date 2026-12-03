@@ -257,6 +257,7 @@ export const ROUTE_PERMISSIONS = {
   "/receipt-documents": PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
   "/warehouse/receipt-documents": PERMISSIONS.VIEW_WAREHOUSE,
   "/payments": PERMISSIONS.VIEW_PAYMENTS,
+  "/payments/new": PERMISSIONS.CREATE_PAYMENT_REQUEST,
   "/payment-history": PERMISSIONS.VIEW_PAYMENTS,
   "/approvals": PERMISSIONS.VIEW_APPROVALS,
   "/reports": PERMISSIONS.VIEW_REPORTS,

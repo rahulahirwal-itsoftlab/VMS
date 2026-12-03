@@ -32,7 +32,7 @@ import {
 } from "../../services/paymentService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
 import { useAuth } from "../../context/AuthContext";
-import { ROLES } from "../../config/permissions";
+import { hasPermission, PERMISSIONS, ROLES } from "../../config/permissions";
 import { toast } from "sonner";
 import { ValidationSummary } from "../../components/common/FormValidation";
 import { fieldErrorClass, focusValidationField, validateRequiredFields } from "../../utils/validationMatrix";
@@ -75,6 +75,7 @@ const PaymentsList = () => {
   const errorsByField = validationErrors.reduce((acc, error) => ({ ...acc, [error.field]: error.message }), {});
 
   const isPaymentApprover = [ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD].includes(user?.role);
+  const canCreatePayment = !isHistoryPage && hasPermission(user, PERMISSIONS.CREATE_PAYMENT_REQUEST);
 
   // Auto-open modal if payment ID query param is present on mount or updates
   useEffect(() => {
@@ -480,7 +481,7 @@ const PaymentsList = () => {
           </p>
         </div>
 
-        {user?.role === ROLES.CASE_MANAGER && (
+        {canCreatePayment && (
           <Link
             to="/payments/new"
             className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition hover:bg-blue-700 shadow-sm"
@@ -552,8 +553,10 @@ const PaymentsList = () => {
             icon={Plus}
             title="No Payments"
             description="Create your first payment request to get started"
+            onIconClick={canCreatePayment ? () => navigate("/payments/new") : undefined}
+            iconAriaLabel="Create payment request"
             action={
-              user?.role === ROLES.CASE_MANAGER && (
+              canCreatePayment && (
                 <Link
                   to="/payments/new"
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition hover:bg-blue-700"

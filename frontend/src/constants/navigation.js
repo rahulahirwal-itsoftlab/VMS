@@ -153,7 +153,6 @@ export const navigation = [
 
           ROLES.CASE_MANAGER,
 
-          ROLES.FINANCE_HEAD,
 
         ],
 

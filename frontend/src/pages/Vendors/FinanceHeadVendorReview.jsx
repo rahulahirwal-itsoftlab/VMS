@@ -193,7 +193,7 @@ const FinanceHeadVendorReview = () => {
 
   const readiness = vendor.approvalReadiness || { ready: false, missing: [] };
   const canReviewPending = canReviewVendors && vendor.status === "pending";
-  const canApproveVendor = canReviewPending && Boolean(readiness.ready);
+  const canApproveVendor = canReviewPending;
   const canReturnPending = canReviewVendors && ["blocked", "rejected"].includes(vendor.status);
   const canBlockVendor = canReviewVendors && ["pending", "active", "approved"].includes(vendor.status);
   const actionTitle = {
@@ -223,7 +223,7 @@ const FinanceHeadVendorReview = () => {
           {canReviewPending && (
             <>
               {canApproveVendor && (
-                <button type="button" onClick={() => openAction("approve")} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
+                <button type="button" onClick={() => openAction("approve")} className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${readiness.ready ? "bg-emerald-600 text-white hover:bg-emerald-700" : "border border-emerald-600/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}>
                   <Check size={16} />
                   Approve
                 </button>
@@ -350,7 +350,8 @@ const FinanceHeadVendorReview = () => {
         loading={submitting}
         disabled={
           (actionRequiresReason(action) && !reviewForm.reason.trim()) ||
-          (action === "hold" && !reviewForm.correctiveAction.trim())
+          (action === "hold" && !reviewForm.correctiveAction.trim()) ||
+          (action === "approve" && !readiness.ready)
         }
         onCancel={closeAction}
         onConfirm={submitAction}

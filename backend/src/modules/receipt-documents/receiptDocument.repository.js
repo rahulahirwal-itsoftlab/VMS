@@ -143,6 +143,13 @@ export const RECEIPT_LIST_INCLUDE = {
 
 export const RECEIPT_DETAIL_INCLUDE = {
   ...RECEIPT_LIST_INCLUDE,
+  purchase_order: {
+    select: {
+      ...RECEIPT_LIST_INCLUDE.purchase_order.select,
+      description: true,
+      line_items: true,
+    },
+  },
   updated_by: { select: userSelect },
   submitted_by: { select: userSelect },
   reviewed_by: { select: userSelect },

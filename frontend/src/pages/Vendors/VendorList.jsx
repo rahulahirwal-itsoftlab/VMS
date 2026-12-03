@@ -72,8 +72,7 @@ const buildActionPayload = (type, form) => ({
 });
 
 const canShowReviewActions = (vendor) => vendor.status === "pending";
-const canShowApproveAction = (vendor) =>
-  canShowReviewActions(vendor) && Boolean(vendor.approvalReadiness?.ready);
+const canShowApproveAction = (vendor) => canShowReviewActions(vendor);
 const canShowReturnPending = (vendor) =>
   ["blocked", "rejected"].includes(vendor.status);
 const canShowBlockAction = (vendor) =>
@@ -686,9 +685,18 @@ const VendorList = () => {
                             {canShowApproveAction(vendor) && (
                               <button
                                 type="button"
-                                className="rounded-xl bg-emerald-600 p-2 text-white hover:bg-emerald-700 transition"
+                                className={
+                                  vendor.approvalReadiness?.ready
+                                    ? "rounded-xl bg-emerald-600 p-2 text-white hover:bg-emerald-700 transition"
+                                    : "rounded-xl border border-emerald-600/40 bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100 transition"
+                                }
                                 onClick={() => openAction("approve", vendor)}
-                                title="Approve"
+                                title={
+                                  vendor.approvalReadiness?.ready
+                                    ? "Approve"
+                                    : "Approve (KYC or required details incomplete)"
+                                }
+                                aria-label="Approve"
                               >
                                 <Check size={16} />
                               </button>
@@ -762,7 +770,10 @@ const VendorList = () => {
 
       <VendorReviewDrawer
         vendor={selectedVendor}
-        onClose={() => setSelectedVendor(null)}
+        onClose={() => {
+          setSelectedVendor(null);
+          if (canReviewVendors) loadVendors();
+        }}
         canManageDocuments={canReviewVendors}
         loading={drawerLoading && !selectedVendor?.companyName}
       />
@@ -789,7 +800,10 @@ const VendorList = () => {
           ((actionRequiresReason(pendingAction.type) &&
             !reviewForm.reason.trim()) ||
             (pendingAction.type === "hold" &&
-              !reviewForm.correctiveAction.trim()))
+              !reviewForm.correctiveAction.trim()) ||
+            (pendingAction.type === "approve" &&
+              pendingAction.vendor.approvalReadiness &&
+              !pendingAction.vendor.approvalReadiness.ready))
         }
         onCancel={closeAction}
         onConfirm={submitAction}

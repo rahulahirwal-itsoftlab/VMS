@@ -25,12 +25,24 @@ const mapUser = (user) => ({
   updatedAt: user.updated_at,
 });
 
-export const getUsers = async (params = {}) => {
-  const res = await api.get("/v1/users", { params });
+export const getUsers = async (params = {}, options = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params || {}).filter(([, value]) => {
+      if (value === undefined || value === null) return false;
+      if (typeof value === "string" && value.trim() === "") return false;
+      return true;
+    }),
+  );
+
+  const res = await api.get("/v1/users", {
+    params: cleanParams,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+
   return {
-    users: (res.data.users || []).map(mapUser),
-    pagination: res.data.pagination || { page: 1, pageSize: 10, totalRecords: 0, totalPages: 1 },
-    summary: res.data.summary || { activeAccounts: 0, deactivatedAccounts: 0, totalAccounts: 0 },
+    users: (res.data?.users || []).map(mapUser),
+    pagination: res.data?.pagination || { page: 1, pageSize: 10, totalRecords: 0, totalPages: 1 },
+    summary: res.data?.summary || { activeAccounts: 0, deactivatedAccounts: 0, totalAccounts: 0 },
   };
 };
 

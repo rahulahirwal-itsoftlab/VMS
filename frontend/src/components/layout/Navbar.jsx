@@ -18,6 +18,11 @@ import {
   markRead,
 } from "../../services/notificationService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
+import {
+  isWarehouseAuthenticated,
+  logoutWarehouse,
+  getWarehouseUser,
+} from "../../pages/Warehouse/warehouseAuth";
 
 const Navbar = () => {
   const { user, logout } = useAuth();
@@ -35,7 +40,11 @@ const Navbar = () => {
   const notifRef = useRef(null);
   const profileRef = useRef(null);
 
-  const displayName = user?.name || `${user?.first_name ?? ""} ${user?.last_name ?? ""}`.trim() || user?.email || "User";
+  const warehouseDemoUser = !user && isWarehouseAuthenticated() ? getWarehouseUser() : null;
+  const activeUser = user || warehouseDemoUser;
+
+  const displayName = activeUser?.name || `${activeUser?.first_name ?? ""} ${activeUser?.last_name ?? ""}`.trim() || activeUser?.email || "User";
+  const roleLabel = warehouseDemoUser ? "Warehouse Admin" : formatRoleLabel(activeUser?.role);
   const showNotificationBadge = Number.isFinite(unreadCount) && unreadCount > 0;
   const notificationBadge = unreadCount > 99 ? "99+" : unreadCount;
 
@@ -91,7 +100,7 @@ const Navbar = () => {
 
         {/* Mobile Logo Title */}
         <div
-          onClick={() => navigate("/dashboard")}
+          onClick={() => navigate(warehouseDemoUser ? "/warehouse" : "/dashboard")}
           className="flex md:hidden items-center gap-2 cursor-pointer"
         >
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-sm overflow-hidden">
@@ -104,7 +113,7 @@ const Navbar = () => {
 
         {/* Brand Logo for Desktop Header */}
         <div
-          onClick={() => navigate("/dashboard")}
+          onClick={() => navigate(warehouseDemoUser ? "/warehouse" : "/dashboard")}
           className="hidden md:flex items-center gap-2.5 cursor-pointer group"
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white shadow-md group-hover:scale-105 transition-transform overflow-hidden">
@@ -149,7 +158,7 @@ const Navbar = () => {
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">Notifications</p>
                 <button
                   className="text-xs font-semibold text-[#0090B8] hover:underline"
-                  onClick={() => {
+                  onClick={async () => {
                     setNotifDropdownOpen(false);
                     navigate("/notifications");
                   }}
@@ -172,7 +181,7 @@ const Navbar = () => {
                       <div className="flex items-start justify-between gap-3">
                         <button
                           className="text-left flex-1"
-                          onClick={() => {
+                          onClick={async () => {
                             setNotifDropdownOpen(false);
                             navigate("/notifications");
                           }}
@@ -212,7 +221,7 @@ const Navbar = () => {
             </div>
             <div className="hidden md:flex flex-col text-left">
               <span className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-tight">{displayName}</span>
-              <span className="text-[10px] font-semibold text-[#0090B8] uppercase tracking-wider">{formatRoleLabel(user?.role)}</span>
+              <span className="text-[10px] font-semibold text-[#0090B8] uppercase tracking-wider">{roleLabel}</span>
             </div>
             <ChevronDown size={14} className="text-slate-400 hidden sm:block" />
           </button>
@@ -221,14 +230,19 @@ const Navbar = () => {
             <div className="absolute right-0 top-12 z-50 w-56 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-2xl animate-in fade-in duration-150">
               <div className="border-b border-slate-100 dark:border-slate-800 px-3 py-2.5">
                 <p className="text-xs font-bold text-slate-900 dark:text-slate-100">{displayName}</p>
-                <p className="text-[11px] text-slate-400">{user?.email}</p>
+                <p className="text-[11px] text-slate-400">{activeUser?.email}</p>
               </div>
 
               <button
-                onClick={() => {
+                onClick={async () => {
                   setProfileDropdownOpen(false);
-                  logout();
-                  navigate("/login");
+                  if (warehouseDemoUser) {
+                    logoutWarehouse();
+                    navigate("/warehouse/login");
+                    return;
+                  }
+                  await logout();
+                  navigate("/login", { replace: true });
                 }}
                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition cursor-pointer"
               >

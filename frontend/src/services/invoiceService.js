@@ -174,6 +174,41 @@ const parseJsonArray = (value) => {
     return [];
   }
 };
+const parseJsonObject = (value) => {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+const formatVendorAddress = (v = {}) => {
+  if (!v || typeof v !== "object") return null;
+  const line1 = v.address_line1 || v.addressLine1 || v.address || "";
+  const rawParts = [
+    line1,
+    v.address_line2 || v.addressLine2,
+    v.city,
+    v.district,
+    v.state,
+    v.zip_code || v.postalCode,
+    v.country,
+  ]
+    .map((part) => (typeof part === "string" ? part.trim() : ""))
+    .filter(Boolean);
+
+  const uniqueParts = [];
+  for (const part of rawParts) {
+    const lowerPart = part.toLowerCase();
+    const alreadyPresent = uniqueParts.some((existing) => existing.toLowerCase().includes(lowerPart));
+    if (!alreadyPresent) {
+      uniqueParts.push(part);
+    }
+  }
+  return uniqueParts.join(", ") || (typeof v.vendorAddress === "string" ? v.vendorAddress.trim() : null) || null;
+};
 
 const normalizePurchaseOrderItem = (item, index) => {
   const quantity = num(first(item.quantity, item.qty));
@@ -199,7 +234,15 @@ const normalizePurchaseOrderItem = (item, index) => {
     cgstRate: num(first(item.cgstRate, item.cgst_rate)),
     sgstRate: num(first(item.sgstRate, item.sgst_rate)),
     igstRate: num(first(item.igstRate, item.igst_rate)),
-    gstRate: num(first(item.gstRate, item.gst_rate, item.taxRate, item.tax_rate, item.cgstRate, item.cgst_rate, item.igstRate, item.igst_rate)),
+    gstRate: num(first(
+      item.gstRate,
+      item.gst_rate,
+      item.taxRate,
+      item.tax_rate,
+      item.igstRate,
+      item.igst_rate,
+      (num(first(item.cgstRate, item.cgst_rate)) + num(first(item.sgstRate, item.sgst_rate))) || undefined,
+    )),
     cgstAmount,
     sgstAmount,
     igstAmount,
@@ -272,67 +315,81 @@ const mapReceiptItem = (item = {}, movementKey) => {
 const mapReceiptItems = (items, movementKey) => safeArray(items).map((item) => mapReceiptItem(item, movementKey));
 
 const mapApprovedPurchaseOrder = (po) => {
-  const v = po.vendor || po.vendorReference || {};
-  const rawItems = Array.isArray(po.line_items) ? po.line_items : Array.isArray(po.items) ? po.items : [];
+  if (!po || typeof po !== "object") return null;
+  const v = (po.vendor && typeof po.vendor === "object")
+    ? po.vendor
+    : (po.vendorReference && typeof po.vendorReference === "object")
+      ? po.vendorReference
+      : {};
+  const rawItems = Array.isArray(po.line_items)
+    ? po.line_items
+    : Array.isArray(po.items)
+      ? po.items
+      : parseJsonArray(po.line_items ?? po.items);
   const items = rawItems.map(normalizePurchaseOrderItem);
   const amount = num(first(po.amount, po.totals?.amount, po.totals?.grandTotal));
-  const gstVal = first(v.gst_number, v.tax_id, v.gstNumber);
-  const fullAddr = [
-    v.address_line1 || v.addressLine1 || v.address,
-    v.address_line2 || v.addressLine2,
-    v.city,
-    v.district,
-    v.state,
-    v.zip_code || v.postalCode,
-    v.country,
-  ].filter(Boolean).join(", ") || v.address || null;
+  const vendorName = first(
+    v.name,
+    v.companyName,
+    v.vendorName,
+    typeof po.vendor === "string" ? po.vendor : null,
+    po.vendorName,
+  );
+  const gstVal = first(v.gst_number, v.tax_id, v.gstNumber, v.gstin, po.vendorGst, po.gstNumber);
+  const fullAddr = formatVendorAddress(v) || first(po.vendorAddress, po.address) || null;
+  const vendorEmail = first(v.email, v.vendorEmail, po.vendorEmail);
+  const vendorPhone = first(v.phone, v.vendorPhone, v.alternate_phone, v.mobile, v.contactNumber, po.vendorPhone);
+  const rawTaxSummary = parseJsonObject(po.tax_summary ?? po.totals);
 
   return {
     id: po.id,
     poNumber: first(po.po_number, po.poNumber),
     vendorId: first(po.vendor_id, po.vendorId, v.id),
-    vendor: first(v.name, v.companyName),
-    vendorName: first(v.name, v.companyName),
-    vendorCode: first(v.vendor_code, v.vendorCode),
+    vendor: vendorName,
+    vendorName,
+    vendorMaster: Object.keys(v).length ? mapApprovedVendorForInvoice(v) : null,
+    hasVendor: Boolean(first(po.vendor_id, po.vendorId, v.id) && vendorName),
+    vendorCode: first(v.vendor_code, v.vendorCode, po.vendorCode),
     vendorGst: gstVal,
     gstNumber: gstVal,
-    vendorCategory: first(v.category, v.vendorCategory),
-    category: first(v.category, v.vendorCategory),
-    vendorPan: first(v.pan_number, v.panNumber, v.pan),
+    vendorCategory: first(v.category, v.vendorCategory, po.vendorCategory),
+    category: first(v.category, v.vendorCategory, po.vendorCategory),
+    vendorPan: first(v.pan_number, v.panNumber, v.pan, po.vendorPan),
     vendorAddress: fullAddr,
     address: fullAddr,
-    vendorEmail: first(v.email, v.vendorEmail),
-    email: v.email || null,
-    vendorPhone: first(v.phone, v.vendorPhone),
-    phone: first(v.phone, v.vendorPhone),
-    vendorState: first(v.state, v.vendorState),
-    state: first(v.state, v.vendorState),
-    vendorContactPerson: first(v.contact_person, v.contactPerson),
-    contactPerson: first(v.contact_person, v.contactPerson),
-    vendorTaxType: first(v.tax_type, v.taxType),
-    taxType: first(v.tax_type, v.taxType),
-    vendorBankName: first(v.bank_name, v.bankName),
-    bankName: first(v.bank_name, v.bankName),
-    vendorAccountHolder: first(v.account_holder, v.accountHolder),
-    accountHolder: first(v.account_holder, v.accountHolder),
-    vendorBankAccountNo: first(v.bank_account_no, v.accountNumber),
-    bankAccountNo: first(v.bank_account_no, v.accountNumber),
-    vendorIfscCode: first(v.ifsc_code, v.ifscCode),
-    ifscCode: first(v.ifsc_code, v.ifscCode),
-    vendorBankBranch: first(v.bank_branch, v.branch),
-    bankBranch: first(v.bank_branch, v.branch),
+    vendorEmail,
+    email: vendorEmail || null,
+    vendorPhone,
+    phone: vendorPhone || null,
+    vendorState: first(v.state, v.vendorState, po.vendorState),
+    state: first(v.state, v.vendorState, po.vendorState),
+    vendorContactPerson: first(v.contact_person, v.contactPerson, po.vendorContactPerson),
+    contactPerson: first(v.contact_person, v.contactPerson, po.vendorContactPerson),
+    vendorTaxType: first(v.tax_type, v.taxType, po.vendorTaxType),
+    taxType: first(v.tax_type, v.taxType, po.vendorTaxType),
+    vendorBankName: first(v.bank_name, v.bankName, po.vendorBankName),
+    bankName: first(v.bank_name, v.bankName, po.vendorBankName),
+    vendorAccountHolder: first(v.account_holder, v.accountHolder, po.vendorAccountHolder),
+    accountHolder: first(v.account_holder, v.accountHolder, po.vendorAccountHolder),
+    vendorBankAccountNo: first(v.bank_account_no, v.accountNumber, po.vendorBankAccountNo),
+    bankAccountNo: first(v.bank_account_no, v.accountNumber, po.vendorBankAccountNo),
+    vendorIfscCode: first(v.ifsc_code, v.ifscCode, po.vendorIfscCode),
+    ifscCode: first(v.ifsc_code, v.ifscCode, po.vendorIfscCode),
+    vendorBankBranch: first(v.bank_branch, v.branch, po.vendorBankBranch),
+    bankBranch: first(v.bank_branch, v.branch, po.vendorBankBranch),
     amount,
     currency: first(po.currency, po.totals?.currency, "INR"),
     status: first(po.status, po.poStatus),
     poType: po.po_type || po.poType || null,
-    poDate: first(po.po_date, po.order_date, po.poDate, po.created_at),
-    expectedDeliveryDate: first(po.expected_delivery_date, po.expectedDeliveryDate),
-    createdAt: po.created_at,
-    paymentTerms: first(po.payment_terms, po.paymentTerms),
-    billingAddress: po.billing_address || v.billing_address || null,
-    deliveryAddress: po.delivery_address || v.delivery_address || null,
+    poDate: first(po.po_date, po.order_date, po.poDate, po.orderDate, po.created_at, po.createdAt),
+    orderDate: first(po.order_date, po.orderDate, po.po_date, po.poDate, po.created_at, po.createdAt),
+    expectedDeliveryDate: first(po.expected_delivery_date, po.expectedDeliveryDate, po.expectedDelivery, po.delivery_date),
+    createdAt: po.created_at || po.createdAt || null,
+    paymentTerms: first(po.payment_terms, po.paymentTerms, v.payment_terms, v.paymentTerms),
+    billingAddress: po.billing_address || po.billingAddress || v.billing_address || null,
+    deliveryAddress: po.delivery_address || po.deliveryAddress || v.delivery_address || null,
     items,
-    taxSummary: normalizeTaxSummary(po.tax_summary || po.totals || {}, items, amount),
+    taxSummary: normalizeTaxSummary(rawTaxSummary, items, amount),
     existingInvoices: po.invoices || [],
     grns: safeArray(po.grns).map(mapGoodsReceiptNoteForOcr),
     goodsReceiptNotes: safeArray(po.goodsReceiptNotes || po.grns).map(mapGoodsReceiptNoteForOcr),
@@ -471,14 +528,20 @@ export const getApprovedPurchaseOrdersForInvoice = async (params = {}) => {
   console.debug("[invoiceService] Fetching approved POs with params:", params);
   const res = await api.get("/v1/invoices/approved-purchase-orders", { params });
   console.debug("[invoiceService] Response received from API:", res.data);
-  const mapped = (res.data.purchaseOrders || []).map(mapApprovedPurchaseOrder);
+  const rawList = res.data?.purchaseOrders || res.data?.data?.purchaseOrders || [];
+  const mapped = rawList.map(mapApprovedPurchaseOrder).filter(Boolean);
   console.debug("[invoiceService] Mapped response records count:", mapped.length);
   return mapped;
 };
 
 export const getPurchaseOrderForInvoice = async (purchaseOrderId) => {
   const res = await api.get(`/v1/purchase-orders/${purchaseOrderId}`);
-  return mapApprovedPurchaseOrder(res.data.data);
+  const rawPo = res.data?.data || res.data?.purchaseOrder || res.data;
+  const mapped = mapApprovedPurchaseOrder(rawPo);
+  if (!mapped || !mapped.id) {
+    throw new Error("Purchase Order details could not be retrieved from the server.");
+  }
+  return mapped;
 };
 
 export const getApprovedVendorsForInvoice = async (params = {}) => {

@@ -71,6 +71,7 @@ test('development startup can run in degraded mode only when explicitly enabled'
 
   assert.match(server, /STARTUP_DATABASE_ERROR_CATEGORIES = new Set/);
   assert.match(server, /DATABASE_HOST_UNREACHABLE/);
+  assert.match(server, /DATABASE_QUOTA_EXCEEDED/);
   assert.match(server, /process\.env\.NODE_ENV !== 'production'/);
   assert.match(server, /process\.env\.ALLOW_DEGRADED_STARTUP === 'true'/);
   assert.match(server, /listen\('degraded'\)/);
@@ -142,6 +143,7 @@ test('database error classifier distinguishes common Neon connection failures', 
   assert.equal(classifyDatabaseError({ code: 'DATABASE_URL_MISSING' }), 'DATABASE_URL_MISSING');
   assert.equal(classifyDatabaseError({ code: 'DATABASE_URL_INVALID' }), 'DATABASE_URL_INVALID');
   assert.equal(classifyDatabaseError({ code: 'DATABASE_ENV_INVALID' }), 'DATABASE_URL_INVALID');
+  assert.equal(classifyDatabaseError({ code: 'P2010', message: 'Raw query failed. Code: `53000`. Message: project quota exceeded' }), 'DATABASE_QUOTA_EXCEEDED');
   assert.equal(classifyDatabaseError({ code: 'ENOTFOUND' }), 'DATABASE_DNS_FAILURE');
   assert.equal(classifyDatabaseError({ code: 'ECONNREFUSED' }), 'DATABASE_CONNECTION_REFUSED');
   assert.equal(classifyDatabaseError({ code: 'EHOSTUNREACH' }), 'DATABASE_HOST_UNREACHABLE');
@@ -168,8 +170,13 @@ test('auth middleware retries transient database lookup failures', () => {
 test('readiness endpoint is mounted separately from liveness endpoint', () => {
   const app = read('src', 'app.js');
 
-  assert.match(app, /app\.get\('\/health'/);
-  assert.match(app, /app\.get\('\/health\/ready'/);
-  assert.match(app, /SELECT 1::int AS ok/);
-  assert.match(app, /status\(503\)/);
+  assert.match(app, /app\.use\('\/health', healthRoutes\)/);
+  assert.match(app, /app\.use\('\/api\/health', healthRoutes\)/);
+  assert.match(app, /app\.use\('\/api\/v1\/health', healthRoutes\)/);
+
+  const healthRoutes = read('src', 'modules', 'health', 'health.routes.js');
+  const healthController = read('src', 'modules', 'health', 'health.controller.js');
+  assert.match(healthRoutes, /router\.get\('\/ready', getReadiness\)/);
+  assert.match(healthController, /SELECT 1::int AS ok/);
+  assert.match(healthController, /status\(503\)/);
 });

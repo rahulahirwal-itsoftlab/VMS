@@ -24,6 +24,10 @@ import matchingRoutes from './modules/three-way-matching/matching.routes.js';
 import reportRoutes from './modules/reports/report.routes.js';
 import lookupRoutes from './modules/lookups/lookup.routes.js';
 import healthRoutes from './modules/health/health.routes.js';
+import warehouseRoutes from './modules/warehouse/warehouse.routes.js';
+import productRequestRoutes from './modules/product-requests/productRequest.routes.js';
+import quotationComparisonRoutes from './modules/quotation-comparisons/quotationComparison.routes.js';
+import receiptDocumentRoutes from './modules/receipt-documents/receiptDocument.routes.js';
 
 import ApiError from './utils/ApiError.js';
 import sanitizeObject from './utils/logSanitizer.js';
@@ -78,7 +82,7 @@ app.use(cors({
   },
   credentials:     true,
   methods:         ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders:  ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'x-request-id'],
+  allowedHeaders:  ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'x-request-id', 'x-warehouse-demo'],
   optionsSuccessStatus: 200,
 }));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
@@ -97,6 +101,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 app.use('/uploads/vendor-documents', express.static(path.resolve(__dirname, '../uploads/vendor-documents')));
 app.use('/uploads/invoices', express.static(path.resolve(__dirname, '../uploads/invoices')));
+app.use('/uploads/product-requests', express.static(path.resolve(__dirname, '../uploads/product-requests')));
 
 app.use('/api/v1', (_req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -154,6 +159,10 @@ app.use('/api/v1/notifications',      notificationRoutes);
 app.use('/api/v1/three-way-matching', matchingRoutes);
 app.use('/api/v1/reports',           reportRoutes);
 app.use('/api/v1/lookups',           lookupRoutes);
+app.use('/api/v1/warehouse',         warehouseRoutes);
+app.use('/api/v1/product-requests',      productRequestRoutes);
+app.use('/api/v1/quotation-comparisons', quotationComparisonRoutes);
+app.use('/api/v1/receipt-documents',     receiptDocumentRoutes);
 
 // ─── 6. 404 Handler ───────────────────────────────────────────────────────────
 app.use((req, _res, next) => {

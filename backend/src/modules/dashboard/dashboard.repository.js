@@ -456,9 +456,31 @@ class DashboardRepository {
   }
 
   async getCaseManagerDashboard(userId, filters = {}) {
-    const vendorWhere = { deleted_at: null, created_by_id: userId };
-    const poWhere = { created_by_id: userId };
-    const invoiceWhere = { deleted_at: null, created_by_id: userId };
+    const vendorWhere = {
+      deleted_at: null,
+      OR: [
+        { created_by_id: userId },
+        { is_active: true },
+        { status: VENDOR_STATUS.ACTIVE },
+        { approval_status: VENDOR_APPROVAL_STATUS.APPROVED },
+      ],
+    };
+    const poWhere = { deleted_at: null, created_by_id: userId };
+    const grnWhere = {
+      deleted_at: null,
+      OR: [
+        { created_by_id: userId },
+        { purchase_order: poWhere },
+      ],
+    };
+    const dcWhere = {
+      deleted_at: null,
+      OR: [
+        { created_by_id: userId },
+        { purchase_order: poWhere },
+      ],
+    };
+    const invoiceWhere = { deleted_at: null };
     const paymentWhere = { created_by_id: userId };
 
     const [
@@ -469,18 +491,24 @@ class DashboardRepository {
       totalPurchaseOrders,
       pendingPurchaseOrders,
       approvedPurchaseOrders,
+      cancelledPurchaseOrders,
+      totalReceivedGoods,
+      totalDeliveryChallans,
       totalInvoices,
       draftInvoices,
       submittedInvoices,
       pendingInvoices,
       approvedInvoices,
       rejectedInvoices,
+      cancelledInvoices,
       totalPayments,
       pendingPayments,
+      processingPayments,
       completedPayments,
-      vendorStatus,
-      invoiceStatus,
-      paymentStatus,
+      failedPayments,
+      vendorStatusRows,
+      invoiceStatusRows,
+      paymentStatusRows,
       monthlyVendorRegistration,
       monthlyInvoiceCount,
       monthlyPaymentCount,
@@ -499,9 +527,13 @@ class DashboardRepository {
       prisma.vendor.count({
         where: {
           ...vendorWhere,
-          OR: [
-            { is_active: false },
-            { status: { in: [VENDOR_STATUS.BLOCKED, VENDOR_STATUS.INACTIVE] } },
+          AND: [
+            {
+              OR: [
+                { is_active: false },
+                { status: { in: [VENDOR_STATUS.BLOCKED, VENDOR_STATUS.INACTIVE] } },
+              ],
+            },
           ],
         },
       }),
@@ -509,12 +541,19 @@ class DashboardRepository {
         where: { ...vendorWhere, status: VENDOR_STATUS.PENDING },
       }),
       prisma.purchaseOrder.count({ where: poWhere }),
-      prisma.purchaseOrder.count({ where: { ...poWhere, status: "pending" } }),
       prisma.purchaseOrder.count({
-        where: { ...poWhere, status: { in: ["approved", "open", "closed"] } },
+        where: { ...poWhere, status: { in: ["created", "CREATED", "pending", "PENDING"] } },
       }),
+      prisma.purchaseOrder.count({
+        where: { ...poWhere, status: { in: ["approved", "APPROVED", "open", "OPEN", "closed", "CLOSED"] } },
+      }),
+      prisma.purchaseOrder.count({
+        where: { ...poWhere, status: { in: ["cancelled", "CANCELLED", "rejected", "REJECTED"] } },
+      }),
+      prisma.goodsReceiptNote.count({ where: grnWhere }),
+      prisma.deliveryChallan.count({ where: dcWhere }),
       prisma.invoice.count({ where: invoiceWhere }),
-      prisma.invoice.count({ where: { ...invoiceWhere, status: "DRAFT" } }),
+      prisma.invoice.count({ where: { ...invoiceWhere, status: { in: ["DRAFT", "draft"] } } }),
       prisma.invoice.count({
         where: {
           ...invoiceWhere,
@@ -538,60 +577,62 @@ class DashboardRepository {
               ...APPROVED_INVOICE_STATUSES,
               ...REJECTED_INVOICE_STATUSES,
               ...CANCELLED_INVOICE_STATUSES,
+              "PAID",
+              "paid",
               "DRAFT",
+              "draft",
             ],
           },
         },
       }),
       prisma.invoice.count({
-        where: { ...invoiceWhere, status: { in: APPROVED_INVOICE_STATUSES } },
+        where: { ...invoiceWhere, status: { in: [...APPROVED_INVOICE_STATUSES, "PAID", "paid"] } },
       }),
       prisma.invoice.count({
         where: { ...invoiceWhere, status: { in: REJECTED_INVOICE_STATUSES } },
       }),
+      prisma.invoice.count({
+        where: { ...invoiceWhere, status: { in: CANCELLED_INVOICE_STATUSES } },
+      }),
       prisma.payment.count({ where: paymentWhere }),
       prisma.payment.count({
-        where: { ...paymentWhere, status: { in: PENDING_PAYMENT_STATUSES } },
+        where: {
+          ...paymentWhere,
+          status: { in: [...PENDING_PAYMENT_STATUSES, "PENDING_APPROVAL", "pending_approval"] },
+        },
+      }),
+      prisma.payment.count({
+        where: {
+          ...paymentWhere,
+          status: { in: ["INITIATED", "initiated", "PROCESSING", "processing"] },
+        },
       }),
       prisma.payment.count({
         where: { ...paymentWhere, status: { in: COMPLETED_PAYMENT_STATUSES } },
       }),
-      this.groupCaseManagerStatuses(
-        "vendors",
-        userId,
-        "status",
-        "created_by_id",
-        "deleted_at",
-      ),
-      this.groupCaseManagerStatuses(
-        "invoices",
-        userId,
-        "status",
-        "created_by_id",
-        "deleted_at",
-      ),
-      this.groupCaseManagerStatuses(
-        "payments",
-        userId,
-        "status",
-        "created_by_id",
-      ),
-      this.getCaseManagerMonthlyCount(
-        "vendors",
-        userId,
-        filters,
-        "created_at",
-        "created_by_id",
-        "deleted_at",
-      ),
-      this.getCaseManagerMonthlyCount(
-        "invoices",
-        userId,
-        filters,
-        "created_at",
-        "created_by_id",
-        "deleted_at",
-      ),
+      prisma.payment.count({
+        where: {
+          ...paymentWhere,
+          status: { in: [...FAILED_PAYMENT_STATUSES, "RETURNED", "returned", "CANCELLED", "cancelled"] },
+        },
+      }),
+      prisma.vendor.groupBy({
+        by: ["status"],
+        where: vendorWhere,
+        _count: { id: true },
+      }),
+      prisma.invoice.groupBy({
+        by: ["status"],
+        where: invoiceWhere,
+        _count: { id: true },
+      }),
+      prisma.payment.groupBy({
+        by: ["status"],
+        where: paymentWhere,
+        _count: { id: true },
+      }),
+      this.getCaseManagerMonthlyVendorCount(userId, filters),
+      this.getCaseManagerMonthlyAllCount("invoices", filters, "created_at", "deleted_at"),
       this.getCaseManagerMonthlyCount(
         "payments",
         userId,
@@ -600,13 +641,46 @@ class DashboardRepository {
         "created_by_id",
       ),
       this.getCaseManagerTopVendors(userId, filters, 5),
-      this.getCaseManagerRecentActivity(userId, 8),
+      this.getCaseManagerRecentActivity(userId, 10, { vendorWhere, poWhere, grnWhere, dcWhere, invoiceWhere, paymentWhere }),
       this.getCaseManagerRecentNotifications(userId, 8),
-      this.getCaseManagerLatestVendors(userId, 5),
-      this.getCaseManagerLatestPurchaseOrders(userId, 5),
-      this.getCaseManagerLatestInvoices(userId, 5),
-      this.getCaseManagerLatestPayments(userId, 5),
+      this.getCaseManagerLatestVendors(vendorWhere, 5),
+      this.getCaseManagerLatestPurchaseOrders(poWhere, 5),
+      this.getCaseManagerLatestInvoices(invoiceWhere, 5),
+      this.getCaseManagerLatestPayments(paymentWhere, 5),
     ]);
+
+    const vendorStatus = vendorStatusRows
+      .map((row) => ({ name: row.status || "Unknown", value: toNumber(row._count?.id) }))
+      .sort((a, b) => b.value - a.value);
+
+    const purchaseOrderStatus = [
+      { name: "Approved", value: approvedPurchaseOrders },
+      { name: "Pending", value: pendingPurchaseOrders },
+      { name: "Cancelled / Rejected", value: cancelledPurchaseOrders },
+    ].filter((item) => item.value > 0);
+
+    const invoiceStatus = [
+      { name: "Pending", value: pendingInvoices },
+      { name: "Approved", value: approvedInvoices },
+      { name: "Rejected", value: rejectedInvoices },
+      { name: "Draft", value: draftInvoices },
+      { name: "Cancelled", value: cancelledInvoices },
+    ].filter((item) => item.value > 0);
+
+    const paymentStatus = [
+      { name: "Pending", value: pendingPayments },
+      { name: "Completed", value: completedPayments },
+      { name: "Processing", value: processingPayments },
+      { name: "Failed / Cancelled", value: failedPayments },
+    ].filter((item) => item.value > 0);
+
+    const rawInvoiceStatuses = invoiceStatusRows
+      .map((row) => ({ name: row.status || "Unknown", value: toNumber(row._count?.id) }))
+      .sort((a, b) => b.value - a.value);
+
+    const rawPaymentStatuses = paymentStatusRows
+      .map((row) => ({ name: row.status || "Unknown", value: toNumber(row._count?.id) }))
+      .sort((a, b) => b.value - a.value);
 
     return {
       filters: {
@@ -624,20 +698,53 @@ class DashboardRepository {
         totalPurchaseOrders,
         pendingPurchaseOrders,
         approvedPurchaseOrders,
+        cancelledPurchaseOrders,
+        totalReceivedGoods,
+        totalDeliveryChallans,
+        totalReceiptDocuments: totalReceivedGoods + totalDeliveryChallans,
         totalInvoices,
         draftInvoices,
         submittedInvoices,
         pendingInvoices,
         approvedInvoices,
         rejectedInvoices,
+        cancelledInvoices,
         totalPayments,
         pendingPayments,
+        processingPayments,
         completedPayments,
+        failedPayments,
+      },
+      statistics: {
+        purchaseOrders: {
+          total: totalPurchaseOrders,
+          approved: approvedPurchaseOrders,
+          pending: pendingPurchaseOrders,
+          cancelled: cancelledPurchaseOrders,
+        },
+        invoices: {
+          total: totalInvoices,
+          pending: pendingInvoices,
+          approved: approvedInvoices,
+          rejected: rejectedInvoices,
+          cancelled: cancelledInvoices,
+          draft: draftInvoices,
+        },
+        payments: {
+          total: totalPayments,
+          pending: pendingPayments,
+          completed: completedPayments,
+          failed: failedPayments,
+          processing: processingPayments,
+        },
       },
       charts: {
         vendorStatus,
+        purchaseOrderStatus,
         invoiceStatus,
         paymentStatus,
+        rawInvoiceStatuses,
+        rawPaymentStatuses,
         monthlyVendorRegistration,
         monthlyInvoiceCount,
         monthlyPaymentCount,
@@ -654,28 +761,53 @@ class DashboardRepository {
     };
   }
 
-  async groupCaseManagerStatuses(
-    tableName,
-    userId,
-    statusColumn,
-    ownerColumn,
-    deletedColumn = null,
-  ) {
-    const deletedClause = deletedColumn ? `AND ${deletedColumn} IS NULL` : "";
+  async getCaseManagerMonthlyVendorCount(userId, filters = {}) {
+    const unit = dateTruncUnit(filters.groupBy);
     const rows = await prisma.$queryRawUnsafe(
       `
-        SELECT ${statusColumn} AS name, COUNT(id)::int AS value
-        FROM ${tableName}
-        WHERE ${ownerColumn} = $1
-          ${deletedClause}
-        GROUP BY ${statusColumn}
-        ORDER BY value DESC
+        SELECT date_trunc('${unit}', created_at) AS period, COUNT(id)::int AS value
+        FROM vendors
+        WHERE deleted_at IS NULL
+          AND (created_by_id = $1 OR is_active = true OR status = $4 OR approval_status = $5)
+          AND created_at >= $2
+          AND created_at <= $3
+        GROUP BY period
+        ORDER BY period ASC
       `,
       userId,
+      filters.startDate,
+      filters.endDate,
+      VENDOR_STATUS.ACTIVE,
+      VENDOR_APPROVAL_STATUS.APPROVED,
     );
 
     return rows.map((row) => ({
-      name: row.name || "Unknown",
+      period: row.period,
+      label: new Date(row.period).toISOString().slice(0, 10),
+      value: toNumber(row.value),
+    }));
+  }
+
+  async getCaseManagerMonthlyAllCount(tableName, filters = {}, dateColumn = "created_at", deletedColumn = null) {
+    const unit = dateTruncUnit(filters.groupBy);
+    const deletedClause = deletedColumn ? `AND ${deletedColumn} IS NULL` : "";
+    const rows = await prisma.$queryRawUnsafe(
+      `
+        SELECT date_trunc('${unit}', ${dateColumn}) AS period, COUNT(id)::int AS value
+        FROM ${tableName}
+        WHERE ${dateColumn} >= $1
+          AND ${dateColumn} <= $2
+          ${deletedClause}
+        GROUP BY period
+        ORDER BY period ASC
+      `,
+      filters.startDate,
+      filters.endDate,
+    );
+
+    return rows.map((row) => ({
+      period: row.period,
+      label: new Date(row.period).toISOString().slice(0, 10),
       value: toNumber(row.value),
     }));
   }
@@ -726,7 +858,7 @@ class DashboardRepository {
         LEFT JOIN payments p ON p.vendor_id = v.id
           AND p.created_at >= $2
           AND p.created_at <= $3
-        WHERE v.created_by_id = $1
+        WHERE (v.created_by_id = $1 OR v.is_active = true OR v.status = $5 OR v.approval_status = $6)
           AND v.deleted_at IS NULL
         GROUP BY v.id, v.name, v.vendor_code
         ORDER BY value DESC, count DESC, v.created_at DESC
@@ -736,6 +868,8 @@ class DashboardRepository {
       filters.startDate,
       filters.endDate,
       limit,
+      VENDOR_STATUS.ACTIVE,
+      VENDOR_APPROVAL_STATUS.APPROVED,
     );
 
     return rows.map((row) => ({
@@ -747,30 +881,201 @@ class DashboardRepository {
     }));
   }
 
-  async getCaseManagerRecentActivity(userId, limit = 8) {
-    return prisma.auditLog.findMany({
-      where: {
-        performed_by_id: userId,
-        entity_type: { in: ["vendor", "purchase_order", "invoice", "payment"] },
-      },
-      orderBy: { created_at: "desc" },
-      take: limit,
-      select: {
-        id: true,
-        entity_type: true,
-        action: true,
-        created_at: true,
-        performed_by: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            role: true,
-          },
+  async getCaseManagerRecentActivity(userId, limit = 10, scopes = {}) {
+    const vendorWhere = scopes.vendorWhere || { deleted_at: null, created_by_id: userId };
+    const poWhere = scopes.poWhere || { deleted_at: null, created_by_id: userId };
+    const grnWhere = scopes.grnWhere || { deleted_at: null, created_by_id: userId };
+    const dcWhere = scopes.dcWhere || { deleted_at: null, created_by_id: userId };
+    const invoiceWhere = scopes.invoiceWhere || { deleted_at: null };
+    const paymentWhere = scopes.paymentWhere || { created_by_id: userId };
+
+    const [vendors, purchaseOrders, grns, challans, invoices, matches, payments] = await Promise.all([
+      prisma.vendor.findMany({
+        where: vendorWhere,
+        orderBy: { created_at: "desc" },
+        take: 5,
+        select: { id: true, name: true, vendor_code: true, status: true, created_at: true },
+      }),
+      prisma.purchaseOrder.findMany({
+        where: poWhere,
+        orderBy: { created_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          po_number: true,
+          status: true,
+          created_at: true,
+          vendor: { select: { name: true, vendor_code: true } },
         },
-      },
-    });
+      }),
+      prisma.goodsReceiptNote.findMany({
+        where: grnWhere,
+        orderBy: { created_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          grn_number: true,
+          vendor_name: true,
+          status: true,
+          created_at: true,
+          vendor: { select: { name: true } },
+        },
+      }),
+      prisma.deliveryChallan.findMany({
+        where: dcWhere,
+        orderBy: { created_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          delivery_challan_number: true,
+          vendor_name: true,
+          status: true,
+          delivery_status: true,
+          created_at: true,
+          vendor: { select: { name: true } },
+        },
+      }),
+      prisma.invoice.findMany({
+        where: invoiceWhere,
+        orderBy: { created_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          invoice_number: true,
+          status: true,
+          created_at: true,
+          vendor: { select: { name: true } },
+        },
+      }),
+      prisma.threeWayMatch.findMany({
+        where: { invoice: { deleted_at: null } },
+        orderBy: { updated_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          status: true,
+          completed_at: true,
+          created_at: true,
+          updated_at: true,
+          invoice: {
+            select: {
+              invoice_number: true,
+              vendor: { select: { name: true } },
+            },
+          },
+          purchase_order: { select: { po_number: true } },
+        },
+      }),
+      prisma.payment.findMany({
+        where: paymentWhere,
+        orderBy: { updated_at: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          payment_number: true,
+          status: true,
+          payment_date: true,
+          created_at: true,
+          updated_at: true,
+          vendor: { select: { name: true } },
+          invoice: { select: { invoice_number: true } },
+        },
+      }),
+    ]);
+
+    const activities = [
+      ...vendors.map((v) => ({
+        id: `vendor-${v.id}`,
+        entity_type: "vendor",
+        action: "vendor_registered",
+        description: "New vendor registered",
+        documentName: v.vendor_code ? `${v.name} (${v.vendor_code})` : v.name,
+        vendorName: v.name,
+        status: v.status || "PENDING",
+        module: "Vendors",
+        path: "/vendors",
+        created_at: v.created_at,
+      })),
+      ...purchaseOrders.map((po) => ({
+        id: `po-${po.id}`,
+        entity_type: "purchase_order",
+        action: "po_created",
+        description: "Purchase Order created",
+        documentName: po.po_number,
+        vendorName: po.vendor?.name || null,
+        status: po.status || "created",
+        module: "Purchase Orders",
+        path: `/purchase-orders/${po.id}`,
+        created_at: po.created_at,
+      })),
+      ...grns.map((grn) => ({
+        id: `grn-${grn.id}`,
+        entity_type: "grn",
+        action: "receipt_document_generated",
+        description: "Receipt Document (GRN) generated",
+        documentName: grn.grn_number,
+        vendorName: grn.vendor?.name || grn.vendor_name || null,
+        status: grn.status || "created",
+        module: "Receipt Documents",
+        path: "/receipt-documents",
+        created_at: grn.created_at,
+      })),
+      ...challans.map((dc) => ({
+        id: `dc-${dc.id}`,
+        entity_type: "delivery_challan",
+        action: "delivery_challan_generated",
+        description: "Delivery Challan generated",
+        documentName: dc.delivery_challan_number,
+        vendorName: dc.vendor?.name || dc.vendor_name || null,
+        status: dc.delivery_status || dc.status || "CREATED",
+        module: "Receipt Documents",
+        path: "/receipt-documents",
+        created_at: dc.created_at,
+      })),
+      ...invoices.map((inv) => ({
+        id: `invoice-${inv.id}`,
+        entity_type: "invoice",
+        action: "invoice_submitted",
+        description: inv.status === "DRAFT" ? "Invoice drafted" : "Invoice submitted",
+        documentName: inv.invoice_number,
+        vendorName: inv.vendor?.name || null,
+        status: inv.status || "SUBMITTED",
+        module: "Invoices",
+        path: `/invoices/${inv.id}`,
+        created_at: inv.created_at,
+      })),
+      ...matches.map((match) => ({
+        id: `match-${match.id}`,
+        entity_type: "three_way_match",
+        action: "three_way_matching",
+        description: match.status === "MATCHED" ? "Three-Way Matching completed" : "Three-Way Matching updated",
+        documentName: match.invoice?.invoice_number || match.purchase_order?.po_number || "Matching Record",
+        vendorName: match.invoice?.vendor?.name || null,
+        status: match.status || "PENDING",
+        module: "Three-Way Matching",
+        path: `/three-way-matching/${match.id}`,
+        created_at: match.completed_at || match.updated_at || match.created_at,
+      })),
+      ...payments.map((payment) => ({
+        id: `payment-${payment.id}`,
+        entity_type: "payment",
+        action: "payment_activity",
+        description: COMPLETED_PAYMENT_STATUSES.includes(payment.status)
+          ? "Payment processed"
+          : "Payment request created",
+        documentName: payment.payment_number,
+        vendorName: payment.vendor?.name || null,
+        status: payment.status || "PENDING",
+        module: "Payments",
+        path: `/payments?id=${payment.id}`,
+        created_at: payment.payment_date || payment.updated_at || payment.created_at,
+      })),
+    ];
+
+    return activities
+      .filter((item) => item.created_at)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, limit);
   }
 
   async getCaseManagerRecentNotifications(userId, limit = 8) {
@@ -791,9 +1096,9 @@ class DashboardRepository {
     });
   }
 
-  async getCaseManagerLatestVendors(userId, limit = 5) {
+  async getCaseManagerLatestVendors(vendorWhere, limit = 5) {
     return prisma.vendor.findMany({
-      where: { created_by_id: userId, deleted_at: null },
+      where: vendorWhere,
       orderBy: { created_at: "desc" },
       take: limit,
       select: {
@@ -807,9 +1112,9 @@ class DashboardRepository {
     });
   }
 
-  async getCaseManagerLatestPurchaseOrders(userId, limit = 5) {
+  async getCaseManagerLatestPurchaseOrders(poWhere, limit = 5) {
     return prisma.purchaseOrder.findMany({
-      where: { created_by_id: userId },
+      where: poWhere,
       orderBy: { created_at: "desc" },
       take: limit,
       select: {
@@ -824,9 +1129,9 @@ class DashboardRepository {
     });
   }
 
-  async getCaseManagerLatestInvoices(userId, limit = 5) {
+  async getCaseManagerLatestInvoices(invoiceWhere, limit = 5) {
     return prisma.invoice.findMany({
-      where: { created_by_id: userId, deleted_at: null },
+      where: invoiceWhere,
       orderBy: { created_at: "desc" },
       take: limit,
       select: {
@@ -842,9 +1147,9 @@ class DashboardRepository {
     });
   }
 
-  async getCaseManagerLatestPayments(userId, limit = 5) {
+  async getCaseManagerLatestPayments(paymentWhere, limit = 5) {
     return prisma.payment.findMany({
-      where: { created_by_id: userId },
+      where: paymentWhere,
       orderBy: { created_at: "desc" },
       take: limit,
       select: {

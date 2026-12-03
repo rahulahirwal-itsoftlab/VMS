@@ -248,6 +248,14 @@ const recalculateInvoiceItem = (item = {}, changedField = null) => {
     igstRate = 0;
   }
 
+  if (!changedField && cgstRate === 0 && sgstRate === 0 && igstRate === 0 && gstRate > 0) {
+    const hasSplitAmounts = toNumber(firstValue(item.cgstAmount, item.cgst)) > 0
+      || toNumber(firstValue(item.sgstAmount, item.sgst)) > 0
+      || toNumber(firstValue(item.igstAmount, item.igst)) > 0;
+    if (!hasSplitAmounts) {
+      igstRate = gstRate;
+    }
+  }
   const hasExistingTaxAmounts = !changedField && (
     toNumber(firstValue(item.cgstAmount, item.cgst)) > 0
     || toNumber(firstValue(item.sgstAmount, item.sgst)) > 0
@@ -436,11 +444,14 @@ const InvoiceCreate = () => {
   const itemsRef = useRef(null);
   const gstRef = useRef(null);
   const ocrPollingAbortRef = useRef(null);
+  const poSelectionRequestRef = useRef(0);
+  const skipNextSearchRef = useRef(false);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [search, setSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [loadingPurchaseOrders, setLoadingPurchaseOrders] = useState(false);
   const [loadingPurchaseOrderDetails, setLoadingPurchaseOrderDetails] = useState(false);
+  const [poDetailsError, setPoDetailsError] = useState(null);
   const [selectedPurchaseOrder, setSelectedPurchaseOrder] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [validationErrors, setValidationErrors] = useState([]);
@@ -475,6 +486,10 @@ const InvoiceCreate = () => {
   const [fetchError, setFetchError] = useState(null);
 
   useEffect(() => {
+    if (skipNextSearchRef.current) {
+      skipNextSearchRef.current = false;
+      return undefined;
+    }
     let active = true;
     console.debug("[InvoiceCreate] search state changed", { search });
     const timer = window.setTimeout(async () => {
@@ -527,30 +542,43 @@ const InvoiceCreate = () => {
   const ocrVendor = extractedData.vendor || {};
   const ocrPayment = extractedData.payment || extractedData.bank || {};
   const taxSummary = invoiceDraftTotals;
-  const authoritativeVendor = ocrResultData?.vendorMaster || ocrResultData?.vendor || selectedPurchaseOrder || {};
+  const poVendorMaster = selectedPurchaseOrder?.vendorMaster || {};
+  const authoritativeVendor = ocrResultData?.vendorMaster || ocrResultData?.vendor || poVendorMaster || selectedPurchaseOrder || {};
+  const safePoVendorName = typeof selectedPurchaseOrder?.vendor === "string"
+    ? selectedPurchaseOrder.vendor
+    : selectedPurchaseOrder?.vendor?.name;
   const displayVendor = {
-    vendorName: firstValue(authoritativeVendor.vendorName, authoritativeVendor.companyName, selectedPurchaseOrder?.vendorName, ocrVendor.vendorName),
+    vendorName: firstValue(authoritativeVendor.vendorName, authoritativeVendor.companyName, authoritativeVendor.name, selectedPurchaseOrder?.vendorName, safePoVendorName, ocrVendor.vendorName),
     vendorCode: firstValue(authoritativeVendor.vendorCode, selectedPurchaseOrder?.vendorCode, ocrVendor.vendorCode),
-    vendorCategory: firstValue(authoritativeVendor.vendorCategory, authoritativeVendor.category),
+    vendorCategory: firstValue(authoritativeVendor.vendorCategory, authoritativeVendor.category, selectedPurchaseOrder?.vendorCategory),
     vendorType: firstValue(authoritativeVendor.vendorType, authoritativeVendor.vendor_type),
-    gst: firstValue(authoritativeVendor.gstNumber, authoritativeVendor.gstin, selectedPurchaseOrder?.vendorGst, selectedPurchaseOrder?.gstNumber, ocrVendor.gstNumber, ocrVendor.gstin),
-    pan: firstValue(authoritativeVendor.panNumber, authoritativeVendor.pan, selectedPurchaseOrder?.vendorPan, ocrVendor.pan),
+    gst: firstValue(authoritativeVendor.gstNumber, authoritativeVendor.gstin, authoritativeVendor.vendorGst, selectedPurchaseOrder?.vendorGst, selectedPurchaseOrder?.gstNumber, ocrVendor.gstNumber, ocrVendor.gstin),
+    pan: firstValue(authoritativeVendor.panNumber, authoritativeVendor.pan, authoritativeVendor.vendorPan, selectedPurchaseOrder?.vendorPan, ocrVendor.pan),
     cin: firstValue(authoritativeVendor.cin),
     msme: firstValue(authoritativeVendor.msmeNumber, authoritativeVendor.msme_number),
-    taxType: firstValue(authoritativeVendor.taxType, selectedPurchaseOrder?.vendorTaxType),
-    contactPerson: firstValue(authoritativeVendor.contactPerson, selectedPurchaseOrder?.vendorContactPerson),
-    email: firstValue(authoritativeVendor.email, selectedPurchaseOrder?.vendorEmail, ocrVendor.email),
-    phone: firstValue(authoritativeVendor.phone, selectedPurchaseOrder?.vendorPhone, ocrVendor.phone),
-    address: firstValue(authoritativeVendor.vendorAddress, authoritativeVendor.address, selectedPurchaseOrder?.vendorAddress, ocrVendor.vendorAddress, ocrVendor.address),
-    bankName: firstValue(authoritativeVendor.bankName, selectedPurchaseOrder?.vendorBankName, ocrPayment.bankName),
-    accountHolder: firstValue(authoritativeVendor.accountHolder, authoritativeVendor.accountName, selectedPurchaseOrder?.vendorAccountHolder, ocrPayment.accountHolder, ocrPayment.accountName),
-    accountNumber: firstValue(authoritativeVendor.accountNumber, selectedPurchaseOrder?.vendorBankAccountNo, ocrPayment.accountNumber),
-    ifsc: firstValue(authoritativeVendor.ifscCode, selectedPurchaseOrder?.vendorIfscCode, ocrPayment.ifsc, ocrPayment.ifscCode),
-    branch: firstValue(authoritativeVendor.branch, selectedPurchaseOrder?.vendorBankBranch, ocrPayment.branch),
+    taxType: firstValue(authoritativeVendor.taxType, authoritativeVendor.vendorTaxType, selectedPurchaseOrder?.vendorTaxType),
+    contactPerson: firstValue(authoritativeVendor.contactPerson, authoritativeVendor.vendorContactPerson, selectedPurchaseOrder?.vendorContactPerson),
+    email: firstValue(authoritativeVendor.email, authoritativeVendor.vendorEmail, selectedPurchaseOrder?.vendorEmail, ocrVendor.email),
+    phone: firstValue(authoritativeVendor.phone, authoritativeVendor.vendorPhone, authoritativeVendor.alternatePhone, selectedPurchaseOrder?.vendorPhone, ocrVendor.phone),
+    address: firstValue(authoritativeVendor.vendorAddress, authoritativeVendor.address, selectedPurchaseOrder?.vendorAddress, selectedPurchaseOrder?.address, ocrVendor.vendorAddress, ocrVendor.address),
+    bankName: firstValue(authoritativeVendor.bankName, authoritativeVendor.vendorBankName, selectedPurchaseOrder?.vendorBankName, ocrPayment.bankName),
+    accountHolder: firstValue(authoritativeVendor.accountHolder, authoritativeVendor.accountName, authoritativeVendor.vendorAccountHolder, selectedPurchaseOrder?.vendorAccountHolder, ocrPayment.accountHolder, ocrPayment.accountName),
+    accountNumber: firstValue(authoritativeVendor.accountNumber, authoritativeVendor.vendorBankAccountNo, selectedPurchaseOrder?.vendorBankAccountNo, ocrPayment.accountNumber),
+    ifsc: firstValue(authoritativeVendor.ifscCode, authoritativeVendor.vendorIfscCode, selectedPurchaseOrder?.vendorIfscCode, ocrPayment.ifsc, ocrPayment.ifscCode),
+    branch: firstValue(authoritativeVendor.branch, authoritativeVendor.vendorBankBranch, selectedPurchaseOrder?.vendorBankBranch, ocrPayment.branch),
     paymentTerms: firstValue(authoritativeVendor.paymentTerms, selectedPurchaseOrder?.paymentTerms, ocrInvoice.paymentTerms, extractedData.terms?.paymentTerms),
-    currency: firstValue(formData.currency, selectedPurchaseOrder?.currency),
+    currency: firstValue(selectedPurchaseOrder?.currency, formData.currency, authoritativeVendor.currency),
     status: firstValue(authoritativeVendor.status),
   };
+  const missingVendorFields = selectedPurchaseOrder
+    ? [
+        !displayVendor.vendorName && "Vendor Name",
+        !displayVendor.address && "Vendor Address",
+        !displayVendor.gst && "Vendor GSTIN",
+        !displayVendor.phone && "Vendor Contact Number",
+        !displayVendor.email && "Vendor Email",
+      ].filter(Boolean)
+    : [];
   const focusValidationTarget = (field) => {
     const fieldRefs = {
       purchaseOrder: purchaseOrderRef,
@@ -698,7 +726,7 @@ const InvoiceCreate = () => {
         };
         return numericFields.has(field) ? recalculateInvoiceItem(nextItem, field) : nextItem;
       });
-      const nextTotals = recalculateInvoiceSummary(nextItems, invoiceDraftTotals);
+      const nextTotals = recalculateInvoiceSummary(nextItems, { ...invoiceDraftTotals, roundOff: 0 });
       console.info("[Invoice] Item changed", {
         index,
         field,
@@ -979,20 +1007,35 @@ const InvoiceCreate = () => {
   };
 
   const selectPurchaseOrder = async (purchaseOrder, options = {}) => {
+    if (!purchaseOrder?.id) return;
+    const requestId = ++poSelectionRequestRef.current;
     setCreationError(null);
+    setPoDetailsError(null);
     debugInvoiceCreate("[InvoiceCreate] Purchase Order selected", { purchaseOrderId: purchaseOrder.id });
     console.info("[Invoice] PO selected", {
       purchaseOrderId: purchaseOrder.id,
       poNumber: purchaseOrder.poNumber || null,
       source: options.preferOcr ? "OCR_LOOKUP" : "MANUAL_SELECTION",
     });
-    setFormData((prev) => ({ ...prev, purchaseOrderId: purchaseOrder.id }));
-    setSelectedPurchaseOrder(purchaseOrder);
-    setSearch(`${purchaseOrder.poNumber} - ${purchaseOrder.vendorName || "Vendor"}`);
+    const labelVendor = purchaseOrder.vendorName || (typeof purchaseOrder.vendor === "string" ? purchaseOrder.vendor : "") || "Vendor";
+    skipNextSearchRef.current = true;
+    setSearch(`${purchaseOrder.poNumber || ""} - ${labelVendor}`.trim());
     setDropdownOpen(false);
+    setFormData((prev) => ({
+      ...prev,
+      purchaseOrderId: purchaseOrder.id,
+      currency: purchaseOrder.currency || prev.currency || "INR",
+    }));
+    setSelectedPurchaseOrder(purchaseOrder);
+    initializeInvoiceDraft({
+      ocrData: options.ocrData || ocrResultData,
+      purchaseOrder,
+      preferOcr: options.preferOcr ?? isOcrRoute,
+    });
     setLoadingPurchaseOrderDetails(true);
     try {
       const detail = await getPurchaseOrderForInvoice(purchaseOrder.id);
+      if (requestId !== poSelectionRequestRef.current) return;
       console.info("[Invoice] PO data loaded", {
         purchaseOrderId: detail.id,
         poNumber: detail.poNumber || null,
@@ -1003,6 +1046,14 @@ const InvoiceCreate = () => {
         itemCount: detail.items?.length || 0,
         amount: detail.amount ?? detail.taxSummary?.grandTotal ?? null,
       });
+      const detailVendorLabel = detail.vendorName || (typeof detail.vendor === "string" ? detail.vendor : "") || "Vendor";
+      skipNextSearchRef.current = true;
+      setSearch(`${detail.poNumber || ""} - ${detailVendorLabel}`.trim());
+      setFormData((prev) => ({
+        ...prev,
+        purchaseOrderId: detail.id,
+        currency: detail.currency || prev.currency || "INR",
+      }));
       setSelectedPurchaseOrder(detail);
       initializeInvoiceDraft({
         ocrData: options.ocrData || ocrResultData,
@@ -1011,7 +1062,9 @@ const InvoiceCreate = () => {
       });
       setValidationErrors([]);
     } catch (error) {
+      if (requestId !== poSelectionRequestRef.current) return;
       const reason = getErrorMessage(error, "Purchase order details could not be loaded.");
+      setPoDetailsError(reason);
       setCreationError({
         title: "Unable to load Purchase Order.",
         reasons: [reason],
@@ -1022,7 +1075,9 @@ const InvoiceCreate = () => {
       setInvoiceDraftItems([]);
       setInvoiceDraftTotals(recalculateInvoiceSummary([]));
     } finally {
-      setLoadingPurchaseOrderDetails(false);
+      if (requestId === poSelectionRequestRef.current) {
+        setLoadingPurchaseOrderDetails(false);
+      }
     }
   };
 
@@ -1401,6 +1456,8 @@ const InvoiceCreate = () => {
                     value={search}
                     onFocus={() => setDropdownOpen(true)}
                     onChange={(event) => {
+                      skipNextSearchRef.current = false;
+                      setPoDetailsError(null);
                       setSearch(event.target.value);
                       setDropdownOpen(true);
                       setFormData((prev) => ({ ...prev, purchaseOrderId: "" }));
@@ -1457,18 +1514,24 @@ const InvoiceCreate = () => {
                 )}
               </div>
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700">PO Number</label>
-                <input value={selectedPurchaseOrder?.poNumber || ""} disabled className={readOnly} />
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Number</label>
+                <input value={selectedPurchaseOrder?.poNumber || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
               <div>
                 <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Purchase Order Date</label>
-                <input value={formatDate(selectedPurchaseOrder?.poDate || selectedPurchaseOrder?.createdAt)} disabled className={readOnly} />
+                <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.orderDate || selectedPurchaseOrder.createdAt) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
               <div>
                 <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Expected Delivery Date</label>
-                <input value={formatDate(selectedPurchaseOrder?.expectedDeliveryDate)} disabled className={readOnly} />
+                <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.expectedDeliveryDate || selectedPurchaseOrder.expectedDelivery) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
             </div>
+
+            {poDetailsError ? (
+              <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
+                {poDetailsError}
+              </div>
+            ) : null}
 
             {loadingPurchaseOrderDetails ? (
               <div className="mt-6 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm font-medium text-blue-700">
@@ -1476,34 +1539,44 @@ const InvoiceCreate = () => {
               </div>
             ) : null}
 
+            {selectedPurchaseOrder && missingVendorFields.length > 0 ? (
+              <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                <p className="font-semibold">
+                  {!selectedPurchaseOrder.vendorId && !displayVendor.vendorName
+                    ? "Vendor details are not linked to this Purchase Order."
+                    : `Some vendor information is unavailable for this Purchase Order (${missingVendorFields.join(", ")}).`}
+                </p>
+              </div>
+            ) : null}
+
             {selectedPurchaseOrder ? (
-              <div ref={vendorRef} tabIndex={-1} className="mt-6 grid gap-5 rounded-xl bg-slate-50 p-5 outline-none md:grid-cols-2 xl:grid-cols-4">
-                <Field label="Vendor" value={selectedPurchaseOrder.vendorName || selectedPurchaseOrder.vendor} isRequired />
-                <Field label="Vendor Code" value={selectedPurchaseOrder.vendorCode} isRequired />
-                <Field label="Vendor GST" value={selectedPurchaseOrder.vendorGst || selectedPurchaseOrder.gstNumber} isRequired />
-                <Field label="Vendor PAN" value={selectedPurchaseOrder.vendorPan} />
-                <Field label="Vendor Email" value={selectedPurchaseOrder.vendorEmail} isRequired />
-                <Field label="Vendor Phone" value={selectedPurchaseOrder.vendorPhone} isRequired />
-                <Field label="Contact Person" value={selectedPurchaseOrder.vendorContactPerson} isRequired />
-                <Field label="Tax Type" value={selectedPurchaseOrder.vendorTaxType} isRequired />
-                <Field label="Bank Name" value={selectedPurchaseOrder.vendorBankName} isRequired />
-                <Field label="Account Holder" value={selectedPurchaseOrder.vendorAccountHolder} isRequired />
-                <Field label="Account Number" value={selectedPurchaseOrder.vendorBankAccountNo ? (String(selectedPurchaseOrder.vendorBankAccountNo).startsWith("****") ? selectedPurchaseOrder.vendorBankAccountNo : `**** ${String(selectedPurchaseOrder.vendorBankAccountNo).slice(-4)}`) : null} isRequired />
-                <Field label="IFSC Code" value={selectedPurchaseOrder.vendorIfscCode} isRequired />
-                <Field label="Payment Terms" value={selectedPurchaseOrder.paymentTerms} isRequired />
-                <Field label="Currency" value={selectedPurchaseOrder.currency} />
-                <Field label="Delivery Challan" value={selectedPurchaseOrder.deliveryChallans?.[0]?.delivery_challan_number || "-"} />
-                <Field label="GRN" value={selectedPurchaseOrder.grns?.[0]?.grn_number || "-"} />
-                <Field label="Grand Total" value={currency(selectedPurchaseOrder.taxSummary?.grandTotal || selectedPurchaseOrder.amount)} />
+              <div ref={vendorRef} tabIndex={-1} className="mt-6 grid gap-5 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-5 outline-none md:grid-cols-2 xl:grid-cols-4">
+                <Field label="Vendor Name" value={displayVendor.vendorName} />
+                <Field label="Vendor Code" value={displayVendor.vendorCode} />
+                <Field label="Vendor GSTIN" value={displayVendor.gst} />
+                <Field label="Vendor PAN" value={displayVendor.pan} />
+                <Field label="Vendor Email" value={displayVendor.email} />
+                <Field label="Vendor Contact Number" value={displayVendor.phone} />
+                <Field label="Contact Person" value={displayVendor.contactPerson} />
+                <Field label="Tax Type" value={displayVendor.taxType} />
+                <Field label="Bank Name" value={displayVendor.bankName} />
+                <Field label="Account Holder" value={displayVendor.accountHolder} />
+                <Field label="Account Number" value={displayVendor.accountNumber ? (String(displayVendor.accountNumber).startsWith("****") ? displayVendor.accountNumber : `**** ${String(displayVendor.accountNumber).slice(-4)}`) : null} />
+                <Field label="IFSC Code" value={displayVendor.ifsc} />
+                <Field label="Payment Terms" value={displayVendor.paymentTerms} />
+                <Field label="Currency" value={displayVendor.currency} />
+                <Field label="Delivery Challan" value={selectedPurchaseOrder.deliveryChallans?.[0]?.deliveryChallanNumber || selectedPurchaseOrder.deliveryChallans?.[0]?.delivery_challan_number || "-"} />
+                <Field label="GRN" value={selectedPurchaseOrder.grns?.[0]?.grnNumber || selectedPurchaseOrder.grns?.[0]?.grn_number || "-"} />
+                <Field label="Grand Total" value={currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount)} />
               </div>
             ) : null}
             <ErrorText message={errorsByField.vendor || errorsByField.paymentTerms} />
 
             <div className="mt-5 grid gap-5 lg:grid-cols-2">
-              {displayVendor.address ? (
+              {selectedPurchaseOrder || displayVendor.address ? (
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Vendor Address</label>
-                <textarea value={selectedPurchaseOrder?.vendorAddress || ""} disabled rows={3} className={`${readOnly} h-auto py-3`} />
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Address</label>
+                <textarea value={displayVendor.address || "Not Available"} readOnly disabled rows={3} className={`${readOnly} h-auto py-3`} />
               </div>
               ) : null}
               {selectedPurchaseOrder?.billingAddress ? (
@@ -1736,7 +1809,7 @@ const InvoiceCreate = () => {
             </div>
             <div className="space-y-4">
               {invoiceDraftItems.map((item, index) => (
-                <article key={`${item.lineNumber || index}-${item.itemName || item.description}`} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <article key={`${item.poItemId || item.lineNumber || index}-${index}`} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
                   <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wide text-blue-600">Item {index + 1}</p>
@@ -1797,7 +1870,7 @@ const InvoiceCreate = () => {
               <div className="border-t border-slate-200 pt-4">
                 <div className="flex justify-between text-lg">
                   <span className="font-bold text-slate-950">Grand Total</span>
-                  <strong className="text-blue-700">{currency(taxSummary.grandTotal || selectedPurchaseOrder?.amount)}</strong>
+                  <strong className="text-blue-700">{currency(invoiceDraftItems.length ? taxSummary.grandTotal : (selectedPurchaseOrder?.amount ?? 0))}</strong>
                 </div>
               </div>
             </div>

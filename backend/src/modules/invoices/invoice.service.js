@@ -549,7 +549,7 @@ class InvoiceService {
     if (effectivePurchaseOrderId) {
       purchaseOrder = await purchaseOrderRepository.findById(effectivePurchaseOrderId);
       if (!purchaseOrder) throw new ApiError(404, 'Purchase order not found.');
-      if (purchaseOrder.status === 'cancelled') {
+      if (String(purchaseOrder.status || '').toLowerCase() === 'cancelled') {
         throw new ApiError(400, 'Invoice cannot be created for a cancelled purchase order.');
       }
     } else {
@@ -1063,6 +1063,9 @@ class InvoiceService {
         OR: [
           { po_number: { contains: search, mode: 'insensitive' } },
           { vendor: { name: { contains: search, mode: 'insensitive' } } },
+          { vendor: { vendor_code: { contains: search, mode: 'insensitive' } } },
+          { vendor: { gst_number: { contains: search, mode: 'insensitive' } } },
+          { vendor: { tax_id: { contains: search, mode: 'insensitive' } } },
         ],
       }),
     };

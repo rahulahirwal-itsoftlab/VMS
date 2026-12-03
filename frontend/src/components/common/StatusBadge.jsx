@@ -28,6 +28,16 @@ const normalizeStatus = (status = "") => {
     unmatched: "Unmatched",
     unpaid: "Unpaid",
     partially_paid: "Partially Paid",
+    clarification_required: "Clarification Required",
+    partially_ordered: "Partially Ordered",
+    po_created: "PO Created",
+    pending_approval: "Pending Approval",
+    po_generated: "PO Generated",
+    submitted: "Submitted",
+    pending_verification: "Pending Verification",
+    accepted: "Accepted",
+    partially_accepted: "Partially Accepted",
+    posted: "Posted",
   };
 
   if (map[s]) return map[s];
@@ -55,6 +65,31 @@ const statusConfig = {
     badgeClass: "badge-success",
     dotClass: "bg-emerald-500",
     icon: CheckCircle2,
+  },
+  Accepted: {
+    badgeClass: "badge-success",
+    dotClass: "bg-emerald-500",
+    icon: CheckCircle2,
+  },
+  Posted: {
+    badgeClass: "badge-success",
+    dotClass: "bg-emerald-500",
+    icon: CheckCircle2,
+  },
+  Submitted: {
+    badgeClass: "badge-info",
+    dotClass: "bg-blue-500",
+    icon: Sparkles,
+  },
+  "Pending Verification": {
+    badgeClass: "badge-warning",
+    dotClass: "bg-amber-500",
+    icon: Clock,
+  },
+  "Partially Accepted": {
+    badgeClass: "badge-info",
+    dotClass: "bg-sky-500",
+    icon: AlertCircle,
   },
   Matched: {
     badgeClass: "badge-success",
@@ -85,6 +120,31 @@ const statusConfig = {
     badgeClass: "badge-warning",
     dotClass: "bg-amber-500",
     icon: AlertCircle,
+  },
+  "Clarification Required": {
+    badgeClass: "badge-warning",
+    dotClass: "bg-amber-500",
+    icon: AlertCircle,
+  },
+  "Partially Ordered": {
+    badgeClass: "badge-info",
+    dotClass: "bg-sky-500",
+    icon: Clock,
+  },
+  "PO Created": {
+    badgeClass: "badge-success",
+    dotClass: "bg-emerald-500",
+    icon: CheckCircle2,
+  },
+  "Pending Approval": {
+    badgeClass: "badge-warning",
+    dotClass: "bg-amber-500",
+    icon: Clock,
+  },
+  "PO Generated": {
+    badgeClass: "badge-success",
+    dotClass: "bg-emerald-500",
+    icon: CheckCircle2,
   },
   "Partially Paid": {
     badgeClass: "badge-warning",

@@ -28,6 +28,15 @@ const poInclude = {
   created_by: {
     select: { id: true, email: true, first_name: true, last_name: true, role: true },
   },
+  product_request: {
+    select: { id: true, request_number: true, status: true, quantity: true, ordered_quantity: true },
+  },
+  quotation_comparison: {
+    select: { id: true, comparison_number: true, status: true, recommended_amount: true },
+  },
+  selected_quotation: {
+    select: { id: true, quotation_number: true, quotation_date: true, valid_until: true, grand_total: true },
+  },
 };
 
 class PurchaseOrderRepository {

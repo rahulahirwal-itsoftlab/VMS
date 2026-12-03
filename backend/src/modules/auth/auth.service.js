@@ -282,11 +282,16 @@ class AuthService {
       throw new ApiError(401, AUTH_MESSAGES.UNAUTHORIZED);
     }
 
-    return await sessionService.rotateSession({
+    const result = await sessionService.rotateSession({
       oldRefreshToken,
       userAgent: meta.userAgent,
       ipAddress: meta.ipAddress,
     });
+
+    return {
+      ...result,
+      user: attachPermissions(sanitizeUser(result.user)),
+    };
   }
 
   /**

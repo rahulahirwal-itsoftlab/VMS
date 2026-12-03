@@ -5,25 +5,58 @@ class MatchingController {
   // ─── Three-Way Matching ────────────────────────────────────────────────────
 
   startMatching = asyncHandler(async (req, res) => {
-    const { invoiceId, grnId, deliveryChallanId } = req.body;
-    const result = await matchingService.startMatching(invoiceId, grnId, req.user, req, deliveryChallanId);
+    const { invoiceId, grnId, grnIds, deliveryChallanId } = req.body;
+    const result = await matchingService.startMatching(
+      invoiceId,
+      grnIds?.length ? grnIds : grnId,
+      req.user,
+      req,
+      deliveryChallanId,
+    );
     res.status(201).json({
       success: true,
       message: result.message,
       data: {
-        match:      result.match,
+        match: result.match,
         comparison: result.comparison,
       },
     });
   });
 
+  recalculateMatch = asyncHandler(async (req, res) => {
+    const { grnId, grnIds, deliveryChallanId } = req.body || {};
+    const result = await matchingService.recalculateMatching(
+      req.params.id,
+      grnIds?.length ? grnIds : grnId,
+      req.user,
+      req,
+      deliveryChallanId,
+    );
+    res.status(200).json({
+      success: true,
+      message: result.message,
+      data: {
+        match: result.match,
+        comparison: result.comparison,
+      },
+    });
+  });
+
+  getPendingInvoices = asyncHandler(async (req, res) => {
+    const invoices = await matchingService.getPendingInvoices(req.user);
+    res.status(200).json({ success: true, data: invoices });
+  });
+
   getMatchReport = asyncHandler(async (req, res) => {
-    const match = await matchingService.getMatchingReport(req.params.id);
+    const match = await matchingService.getMatchingReport(req.params.id, req.user);
     res.status(200).json({ success: true, data: match });
   });
 
   getMatchReportByInvoice = asyncHandler(async (req, res) => {
-    const matches = await matchingService.getMatchingReportByInvoice(req.params.invoiceId);
+    const matches = await matchingService.getMatchingReportByInvoice(
+      req.params.invoiceId,
+      req.user,
+    );
     res.status(200).json({ success: true, data: matches });
   });
 
@@ -34,19 +67,34 @@ class MatchingController {
 
   adminApproveMatch = asyncHandler(async (req, res) => {
     const { remarks } = req.body || {};
-    const result = await matchingService.adminApproveMatching(req.params.id, req.user, remarks, req);
+    const result = await matchingService.adminApproveMatching(
+      req.params.id,
+      req.user,
+      remarks,
+      req,
+    );
     res.status(200).json({ success: true, ...result });
   });
 
   adminRejectMatch = asyncHandler(async (req, res) => {
     const { remarks } = req.body || {};
-    const result = await matchingService.adminRejectMatching(req.params.id, req.user, remarks, req);
+    const result = await matchingService.adminRejectMatching(
+      req.params.id,
+      req.user,
+      remarks,
+      req,
+    );
     res.status(200).json({ success: true, ...result });
   });
 
   returnMatchForCorrection = asyncHandler(async (req, res) => {
     const { remarks } = req.body || {};
-    const result = await matchingService.returnMatchingForCorrection(req.params.id, req.user, remarks, req);
+    const result = await matchingService.returnMatchingForCorrection(
+      req.params.id,
+      req.user,
+      remarks,
+      req,
+    );
     res.status(200).json({ success: true, ...result });
   });
 
@@ -77,19 +125,41 @@ class MatchingController {
     res.status(200).json({ success: true, data: grns });
   });
 
+  // ─── Delivery Challan ─────────────────────────────────────────────────────
+
   createDeliveryChallan = asyncHandler(async (req, res) => {
     const challan = await matchingService.createDeliveryChallan(req.body, req.user);
-    res.status(201).json({ success: true, message: 'Delivery Challan created successfully.', data: challan });
+    res.status(201).json({
+      success: true,
+      message: 'Delivery Challan created successfully.',
+      data: challan,
+    });
   });
 
   updateDeliveryChallan = asyncHandler(async (req, res) => {
-    const challan = await matchingService.updateDeliveryChallan(req.params.id, req.body, req.user);
-    res.status(200).json({ success: true, message: 'Delivery Challan updated successfully.', data: challan });
+    const challan = await matchingService.updateDeliveryChallan(
+      req.params.id,
+      req.body,
+      req.user,
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Delivery Challan updated successfully.',
+      data: challan,
+    });
   });
 
   deleteDeliveryChallan = asyncHandler(async (req, res) => {
-    const challan = await matchingService.deleteDeliveryChallan(req.params.id, req.user, req.body?.reason);
-    res.status(200).json({ success: true, message: 'Delivery Challan deleted successfully.', data: challan });
+    const challan = await matchingService.deleteDeliveryChallan(
+      req.params.id,
+      req.user,
+      req.body?.reason,
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Delivery Challan deleted successfully.',
+      data: challan,
+    });
   });
 
   getDeliveryChallanById = asyncHandler(async (req, res) => {

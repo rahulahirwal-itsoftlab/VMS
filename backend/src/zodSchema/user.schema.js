@@ -133,18 +133,20 @@ export const assignRoleSchema = z.object({
   }),
 });
 
+const emptyToUndefined = (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val);
+
 export const searchUsersSchema = z.object({
   query: z.object({
-    search:   z.string().trim().optional(),
-    role:     z.nativeEnum(ROLES).optional(),
-    status:   accountStatusFilterSchema.optional(),
-    branch:   z.string().trim().max(100).optional(),
-    region:   z.string().trim().max(100).optional(),
-    designation: z.string().trim().max(100).optional(),
-    page:     z.string().regex(/^\d+$/).transform(Number).optional().default('1'),
-    limit:    z.string().regex(/^\d+$/).transform(Number).optional().default('10'),
-    sortField: z.enum(userSortFields).optional().default('created_at'),
-    sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
+    search:   z.preprocess(emptyToUndefined, z.string().trim().optional()),
+    role:     z.preprocess(emptyToUndefined, z.nativeEnum(ROLES).optional()),
+    status:   z.preprocess(emptyToUndefined, accountStatusFilterSchema.optional()),
+    branch:   z.preprocess(emptyToUndefined, z.string().trim().max(100).optional()),
+    region:   z.preprocess(emptyToUndefined, z.string().trim().max(100).optional()),
+    designation: z.preprocess(emptyToUndefined, z.string().trim().max(100).optional()),
+    page:     z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional().default(1)),
+    limit:    z.preprocess(emptyToUndefined, z.coerce.number().int().positive().max(100).optional().default(10)),
+    sortField: z.preprocess(emptyToUndefined, z.enum(userSortFields).optional().default('created_at')),
+    sortOrder: z.preprocess(emptyToUndefined, z.enum(['asc', 'desc']).optional().default('desc')),
   }),
 });
 

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   login as loginService,
   logout as logoutService,
@@ -13,6 +13,7 @@ import {
   getAccessToken,
   getRefreshToken,
   getStoredUser,
+  hasRememberMePreference,
   isTokenExpiringSoon,
   subscribeToAuthEvents,
 } from "../services/authSession";
@@ -29,27 +30,43 @@ const AuthContext = createContext();
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState(AUTH_STATUS.INITIALIZING);
+  const visibilityRevalidatingRef = useRef(false);
+  const lastVisibilityCheckRef = useRef(0);
+  const authEpochRef = useRef(0);
+
+  const clearSession = useCallback(() => {
+    authEpochRef.current += 1;
+    clearAuthSession();
+    setUser(null);
+    setStatus(AUTH_STATUS.UNAUTHENTICATED);
+  }, []);
 
   useEffect(() => {
     const bootstrap = async () => {
+      const epoch = authEpochRef.current;
       try {
         console.log("[AUTH] App authentication initialization started");
         setStatus(AUTH_STATUS.INITIALIZING);
         const cachedUser = getStoredUser();
         const hasAccessToken = Boolean(getAccessToken());
         const hasRefreshToken = Boolean(getRefreshToken());
+        const hasRememberHint = hasRememberMePreference();
         console.log("[AUTH] Existing authentication state detected", {
           hasCachedUser: Boolean(cachedUser),
           hasAccessToken,
           hasRefreshToken,
+          hasRememberHint,
         });
-        if (!hasAccessToken && !hasRefreshToken && !cachedUser) {
-          setStatus(AUTH_STATUS.UNAUTHENTICATED);
+        if (!hasAccessToken && !hasRefreshToken && !cachedUser && !hasRememberHint) {
+          if (epoch === authEpochRef.current) {
+            setStatus(AUTH_STATUS.UNAUTHENTICATED);
+          }
           return;
         }
 
         console.log("[AUTH] Session restoration started");
         const currentUser = await getCurrentUser();
+        if (epoch !== authEpochRef.current) return;
         if (currentUser) {
           setUser(currentUser);
           setStatus(AUTH_STATUS.AUTHENTICATED);
@@ -59,6 +76,7 @@ export const AuthProvider = ({ children }) => {
           setStatus(AUTH_STATUS.UNAUTHENTICATED);
         }
       } catch {
+        if (epoch !== authEpochRef.current) return;
         const cachedUser = getStoredUser();
         const hasTokens = Boolean(getAccessToken() || getRefreshToken());
         if (cachedUser && hasTokens) {
@@ -79,6 +97,7 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const handleSessionCleared = () => {
+      authEpochRef.current += 1;
       setUser(null);
       setStatus(AUTH_STATUS.UNAUTHENTICATED);
     };
@@ -89,12 +108,11 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const unsubscribe = subscribeToAuthEvents(async (event) => {
-      if (
-        event?.type === AUTH_EVENTS.LOGIN ||
-        event?.type === AUTH_EVENTS.SESSION_UPDATED
-      ) {
+      const epoch = authEpochRef.current;
+      if (event?.type === AUTH_EVENTS.LOGIN) {
         try {
           const refreshedUser = await getCurrentUser();
+          if (epoch !== authEpochRef.current) return;
           if (refreshedUser) {
             setUser(refreshedUser);
             setStatus(AUTH_STATUS.AUTHENTICATED);
@@ -102,7 +120,25 @@ export const AuthProvider = ({ children }) => {
         } catch {
           // Another tab may refresh while the backend is temporarily unavailable.
         }
+      } else if (event?.type === AUTH_EVENTS.SESSION_UPDATED) {
+        const cached = getStoredUser();
+        if (cached) {
+          setUser(cached);
+          setStatus(AUTH_STATUS.AUTHENTICATED);
+        } else {
+          try {
+            const refreshedUser = await getCurrentUser();
+            if (epoch !== authEpochRef.current) return;
+            if (refreshedUser) {
+              setUser(refreshedUser);
+              setStatus(AUTH_STATUS.AUTHENTICATED);
+            }
+          } catch {
+            // Preserve state if backend temporarily unavailable.
+          }
+        }
       } else if (event?.type === AUTH_EVENTS.LOGOUT) {
+        authEpochRef.current += 1;
         setUser(null);
         setStatus(AUTH_STATUS.UNAUTHENTICATED);
       }
@@ -116,37 +152,75 @@ export const AuthProvider = ({ children }) => {
     if (status !== AUTH_STATUS.AUTHENTICATED) return;
 
     const checkAndRefresh = async () => {
+      const epoch = authEpochRef.current;
       const token = getAccessToken();
-      if (token && isTokenExpiringSoon(token, 300)) {
-        console.log("[AUTH] Access token expiring within threshold; performing proactive silent refresh");
+      const refreshToken = getRefreshToken();
+      const canRefresh = Boolean(refreshToken) || hasRememberMePreference();
+      if (canRefresh && (!token || isTokenExpiringSoon(token, 120))) {
+        console.log("[AUTH] Access token missing or expiring within threshold; performing proactive silent refresh");
         try {
           await refreshAccessToken();
+          if (epoch !== authEpochRef.current) return;
+          const storedUser = getStoredUser();
+          if (storedUser) {
+            setUser(storedUser);
+          }
         } catch (err) {
-          console.log("[AUTH] Proactive silent refresh deferred:", err?.message || err);
+          if (epoch !== authEpochRef.current) return;
+          const errStatus = err?.response?.status;
+          if (errStatus === 401 || errStatus === 403) {
+            console.log("[AUTH] Refresh token expired or revoked; clearing session");
+            clearSession();
+          } else {
+            console.log("[AUTH] Proactive silent refresh deferred:", err?.message || err);
+          }
         }
       }
     };
 
     const interval = setInterval(checkAndRefresh, 45000);
     return () => clearInterval(interval);
-  }, [status]);
+  }, [status, clearSession]);
 
   useEffect(() => {
     const handleVisibilityChange = async () => {
-      if (document.visibilityState === "visible" && status === AUTH_STATUS.AUTHENTICATED) {
-        const token = getAccessToken();
-        if (!token || isTokenExpiringSoon(token, 300)) {
-          console.log("[AUTH] Tab became active and token is expiring/expired; performing proactive refresh");
-          try {
-            await refreshAccessToken();
+      if (document.visibilityState !== "visible" || status !== AUTH_STATUS.AUTHENTICATED) {
+        return;
+      }
+
+      const now = Date.now();
+      if (visibilityRevalidatingRef.current || now - lastVisibilityCheckRef.current < 2000) {
+        return;
+      }
+
+      const token = getAccessToken();
+      const refreshToken = getRefreshToken();
+      const canRefresh = Boolean(refreshToken) || hasRememberMePreference();
+      if (canRefresh && (!token || isTokenExpiringSoon(token, 120))) {
+        const epoch = authEpochRef.current;
+        visibilityRevalidatingRef.current = true;
+        lastVisibilityCheckRef.current = now;
+        console.log("[AUTH] Tab became active and token is expiring/expired; performing proactive refresh");
+        try {
+          await refreshAccessToken();
+          if (epoch !== authEpochRef.current) return;
+          if (!getStoredUser()) {
             const currentUser = await getCurrentUser();
+            if (epoch !== authEpochRef.current) return;
             if (currentUser) {
               setUser(currentUser);
               setStatus(AUTH_STATUS.AUTHENTICATED);
             }
-          } catch {
-            // Preserve state if network reconnecting
           }
+        } catch (err) {
+          if (epoch !== authEpochRef.current) return;
+          const errStatus = err?.response?.status;
+          if (errStatus === 401 || errStatus === 403) {
+            console.log("[AUTH] Refresh failed with 401/403 on tab revisit; clearing session");
+            clearSession();
+          }
+        } finally {
+          visibilityRevalidatingRef.current = false;
         }
       }
     };
@@ -158,11 +232,12 @@ export const AuthProvider = ({ children }) => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleVisibilityChange);
     };
-  }, [status]);
+  }, [status, clearSession]);
 
   const login = async (credentials) => {
     const result = await loginService(credentials);
     if (result.success && !result.requiresPasswordChange) {
+      authEpochRef.current += 1;
       setUser(result.user);
       setStatus(AUTH_STATUS.AUTHENTICATED);
       broadcastAuthEvent(AUTH_EVENTS.LOGIN, result.user);
@@ -171,6 +246,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const completeLogin = (nextUser) => {
+    authEpochRef.current += 1;
     setUser(nextUser);
     setStatus(AUTH_STATUS.AUTHENTICATED);
     broadcastAuthEvent(AUTH_EVENTS.LOGIN, nextUser);
@@ -179,6 +255,7 @@ export const AuthProvider = ({ children }) => {
   const completeRequiredPasswordChange = async (payload) => {
     const result = await completeTemporaryPasswordChange(payload);
     if (result.success) {
+      authEpochRef.current += 1;
       setUser(result.user);
       setStatus(AUTH_STATUS.AUTHENTICATED);
       broadcastAuthEvent(AUTH_EVENTS.LOGIN, result.user);
@@ -188,22 +265,14 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     console.log("[AUTH] Logging out");
+    authEpochRef.current += 1;
+    setUser(null);
+    setStatus(AUTH_STATUS.UNAUTHENTICATED);
     try {
       await logoutService();
     } catch {
-      // Ignore network / backend errors during logout so local state is cleared cleanly
-    } finally {
-      setUser(null);
-      setStatus(AUTH_STATUS.UNAUTHENTICATED);
       clearAuthSession();
-      broadcastAuthEvent(AUTH_EVENTS.LOGOUT);
     }
-  };
-
-  const clearSession = () => {
-    clearAuthSession();
-    setUser(null);
-    setStatus(AUTH_STATUS.UNAUTHENTICATED);
   };
 
   return (

@@ -89,7 +89,7 @@ test('finance head sidebar excludes all invoice module entries', () => {
   const navigation = frontendSource('constants', 'navigation.js');
   const sidebar = frontendSource('components', 'layout', 'Sidebar.jsx');
 
-  assert.match(navigation, /title:\s*"Invoices"[\s\S]*excludedRoles:\s*\[ROLES\.FINANCE_HEAD\]/);
+  assert.match(navigation, /title:\s*"Invoices"[\s\S]*?excludedRoles:\s*\[[^\]]*ROLES\.FINANCE_HEAD[^\]]*\]/);
   assert.doesNotMatch(navigation, /Invoice Approvals|invoice-approvals/);
   assert.match(sidebar, /!item\.excludedRoles\?\.\includes\(user\?\.role\)/);
 });

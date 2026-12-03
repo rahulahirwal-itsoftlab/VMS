@@ -67,6 +67,34 @@ const mapPO = (po) => {
     itemCount: (po.line_items || po.items)?.length || 0,
     poType: po.po_type || po.poType || "STANDARD",
     purchaseRequisitionNumber: po.purchase_requisition_number || po.purchaseRequisitionNumber || null,
+    productRequestId: po.product_request_id || po.productRequestId || null,
+    productRequest: po.product_request
+      ? {
+          id: po.product_request.id,
+          requestNumber: po.product_request.request_number || po.product_request.requestNumber,
+          productName: po.product_request.product_name || po.product_request.productName,
+          status: po.product_request.status,
+        }
+      : po.productRequest || null,
+    quotationComparisonId: po.quotation_comparison_id || po.quotationComparisonId || null,
+    quotationComparison: po.quotation_comparison
+      ? {
+          id: po.quotation_comparison.id,
+          comparisonNumber: po.quotation_comparison.comparison_number || po.quotation_comparison.comparisonNumber,
+          status: po.quotation_comparison.status,
+          recommendedAmount: Number(po.quotation_comparison.recommended_amount || 0),
+        }
+      : po.quotationComparison || null,
+    selectedQuotationId: po.selected_quotation_id || po.selectedQuotationId || null,
+    selectedQuotation: po.selected_quotation
+      ? {
+          id: po.selected_quotation.id,
+          quotationNumber: po.selected_quotation.quotation_number || po.selected_quotation.quotationNumber,
+          quotationDate: po.selected_quotation.quotation_date,
+          validUntil: po.selected_quotation.valid_until,
+          grandTotal: Number(po.selected_quotation.grand_total || 0),
+        }
+      : po.selectedQuotation || null,
     department: po.department || null,
     costCenter: po.cost_center || po.costCenter || null,
     requester: po.requester || null,
@@ -184,6 +212,9 @@ export const createPurchaseOrder = async (data) => {
           ...(inst.remarks ? { remarks: inst.remarks } : {}),
         }))
       : undefined,
+    ...(data.productRequestId ? { productRequestId: data.productRequestId } : {}),
+    ...(data.quotationComparisonId ? { quotationComparisonId: data.quotationComparisonId } : {}),
+    ...(data.selectedQuotationId ? { selectedQuotationId: data.selectedQuotationId } : {}),
     ...(data.purchaseRequisitionNumber ? { purchaseRequisitionNumber: data.purchaseRequisitionNumber } : {}),
     ...(data.department ? { department: data.department } : {}),
     ...(data.costCenter ? { costCenter: data.costCenter } : {}),

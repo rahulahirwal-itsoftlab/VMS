@@ -36,6 +36,15 @@ const classifyDatabaseError = (error) => {
   const message = `${error?.message || ''} ${error?.cause?.message || ''}`;
   const lowerMessage = message.toLowerCase();
 
+  if (
+    code === '53000' ||
+    /\b53000\b/.test(message) ||
+    lowerMessage.includes('account or project has exceeded the quota') ||
+    lowerMessage.includes('exceeded the quota')
+  ) {
+    return 'DATABASE_QUOTA_EXCEEDED';
+  }
+
   if (code === 'DATABASE_URL_MISSING') {
     return 'DATABASE_URL_MISSING';
   }

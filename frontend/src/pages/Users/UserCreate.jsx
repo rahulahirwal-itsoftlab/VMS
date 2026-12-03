@@ -572,7 +572,7 @@ const UserCreate = () => {
                     <div>
                       <p className="font-semibold">⚠️ High Privilege Warning</p>
                       <p className="mt-1 leading-relaxed text-red-700">
-                        Assigning the <strong>Super Admin</strong> role grants full management capabilities across the entire platform, including user provisioning, payment systems, audits, and platform configuration.
+                        Assigning the <strong>Admin</strong> role grants full management capabilities across the entire platform, including user provisioning, payment systems, audits, and platform configuration.
                       </p>
                     </div>
                   </div>
@@ -587,7 +587,7 @@ const UserCreate = () => {
                       disabled={submitting}
                     />
                     <span className="text-sm font-medium text-slate-700">
-                      I explicitly confirm that this user requires full Super Administrative access and system privileges.
+                      I explicitly confirm that this user requires full Administrative access and system privileges.
                     </span>
                   </label>
                   {fieldErrors.superAdminConfirmed && (

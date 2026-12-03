@@ -262,9 +262,9 @@ const VendorReport = () => {
             onChange={(nextValue) => updateFilter("status", nextValue)}
             options={VENDOR_STATUS_OPTIONS.map((s) => ({
               value: s,
-              label: s ? s.charAt(0).toUpperCase() + s.slice(1) : "All Statuses",
+              label: s ? s.charAt(0).toUpperCase() + s.slice(1) : "All Status",
             }))}
-            placeholder="All Statuses"
+            placeholder="All Status"
             className="w-full sm:w-44"
           />
 

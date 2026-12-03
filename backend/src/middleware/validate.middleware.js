@@ -58,9 +58,12 @@ const validate = (schema) => (req, res, next) => {
       req.body = result.data.body;
     }
     if (result.data.query !== undefined) {
-      for (const key of Object.keys(result.data.query)) {
-        req.query[key] = result.data.query[key];
-      }
+      Object.defineProperty(req, 'query', {
+        value: result.data.query,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
     }
     if (result.data.params !== undefined) {
       for (const key of Object.keys(result.data.params)) {

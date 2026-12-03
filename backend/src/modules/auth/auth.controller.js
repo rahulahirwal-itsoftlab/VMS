@@ -1,8 +1,9 @@
 import authService from "./auth.service.js";
 import { AUTH_MESSAGES } from "./auth.constants.js";
 import asyncHandler from "../../middleware/asyncHandler.middleware.js";
+import { ACCESS_TOKEN_TTL_MS, REFRESH_TOKEN_TTL_MS } from "../../utils/jwt.js";
 
-const getCookieOptions = (req = null, maxAgeMs = 30 * 24 * 60 * 60 * 1000) => {
+const getCookieOptions = (req = null, maxAgeMs = REFRESH_TOKEN_TTL_MS) => {
   const isProduction = process.env.NODE_ENV === 'production';
   const isHttps = req?.secure || req?.headers?.['x-forwarded-proto'] === 'https';
   const secure = isProduction || Boolean(isHttps);
@@ -13,6 +14,15 @@ const getCookieOptions = (req = null, maxAgeMs = 30 * 24 * 60 * 60 * 1000) => {
     path: '/',
     maxAge: maxAgeMs,
   };
+};
+
+const setAuthCookies = (req, res, accessToken, refreshToken) => {
+  if (accessToken) {
+    res.cookie('vms_access_token', accessToken, getCookieOptions(req, ACCESS_TOKEN_TTL_MS));
+  }
+  if (refreshToken) {
+    res.cookie('vms_refresh_token', refreshToken, getCookieOptions(req, REFRESH_TOKEN_TTL_MS));
+  }
 };
 
 /**
@@ -44,11 +54,7 @@ class AuthController {
       });
     }
 
-    res.cookie('vms_access_token', result.accessToken, getCookieOptions(req, 24 * 60 * 60 * 1000));
-
-    if (result.refreshToken) {
-      res.cookie('vms_refresh_token', result.refreshToken, getCookieOptions(req, 30 * 24 * 60 * 60 * 1000));
-    }
+    setAuthCookies(req, res, result.accessToken, result.refreshToken);
 
     const safeData = {
       user: result.user,
@@ -71,9 +77,14 @@ class AuthController {
    */
   logout = asyncHandler(async (req, res) => {
     console.log("[AUTH] Explicit logout requested");
-    const refreshToken = req.cookies?.vms_refresh_token || req.body?.refreshToken;
+    const cookieToken = req.cookies?.vms_refresh_token;
+    const bodyToken = req.body?.refreshToken;
+    const refreshToken = cookieToken || bodyToken;
     const message = await authService.logout(req.user.id, refreshToken);
-    const clearOpts = getCookieOptions(req, 0);
+    if (cookieToken && bodyToken && cookieToken !== bodyToken) {
+      await authService.logout(req.user.id, bodyToken).catch(() => {});
+    }
+    const { maxAge: _ignored, ...clearOpts } = getCookieOptions(req);
     res.clearCookie('vms_access_token', clearOpts);
     res.clearCookie('vms_refresh_token', clearOpts);
     console.log("[AUTH] Logout completed");
@@ -94,7 +105,6 @@ class AuthController {
       ipAddress: req.ip,
     };
 
-
     let result;
     const primaryToken = bodyToken || cookieToken;
     const fallbackToken = bodyToken && cookieToken && bodyToken !== cookieToken ? cookieToken : null;
@@ -102,7 +112,7 @@ class AuthController {
     try {
       result = await authService.refreshToken(primaryToken, meta);
     } catch (err) {
-      if (fallbackToken) {
+      if (fallbackToken && err?.statusCode === 401) {
         console.log("[AUTH] Primary refresh token attempt failed; trying fallback cookie token");
         result = await authService.refreshToken(fallbackToken, meta);
       } else {
@@ -112,11 +122,7 @@ class AuthController {
 
     const { accessToken, refreshToken, user } = result;
 
-    res.cookie('vms_access_token', accessToken, getCookieOptions(req, 24 * 60 * 60 * 1000));
-
-    if (refreshToken) {
-      res.cookie('vms_refresh_token', refreshToken, getCookieOptions(req, 30 * 24 * 60 * 60 * 1000));
-    }
+    setAuthCookies(req, res, accessToken, refreshToken);
 
     res.status(200).json({
       success: true,
@@ -131,7 +137,6 @@ class AuthController {
    * @access  Private
    */
   getProfile = asyncHandler(async (req, res) => {
-    // Assuming userId is available from an authentication middleware
     const profile = await authService.getProfile(req.user.id);
     res.status(200).json({ success: true, data: profile });
   });
@@ -143,7 +148,6 @@ class AuthController {
    */
   changePassword = asyncHandler(async (req, res) => {
     const { oldPassword, newPassword } = req.body;
-    // Assuming userId is available from an authentication middleware
     const message = await authService.changePassword(
       req.user.id,
       oldPassword,
@@ -152,16 +156,6 @@ class AuthController {
     res.status(200).json({ success: true, message });
   });
 
-  /**
-   * @desc    Initiate password reset process
-   * @route   POST /api/v1/auth/forgot-password
-   * @access  Public
-   */
-  /**
-   * @desc    Initiate password reset process
-   * @route   POST /api/v1/auth/forgot-password
-   * @access  Public
-   */
   forgotPassword = asyncHandler(async (req, res) => {
     const { email } = req.body;
     console.log(`\n[HTTP ROUTE] 👉 POST /api/v1/auth/forgot-password - Incoming request for email: ${email || 'none'}`);
@@ -175,11 +169,6 @@ class AuthController {
     });
   });
 
-  /**
-   * @desc    Verify password reset OTP
-   * @route   POST /api/v1/auth/verify-otp
-   * @access  Public
-   */
   verifyOtp = asyncHandler(async (req, res) => {
     const { email, otp } = req.body;
     console.log(`\n[HTTP ROUTE] 👉 POST /api/v1/auth/verify-otp - Incoming request for email: ${email || 'none'}`);
@@ -190,11 +179,6 @@ class AuthController {
     res.status(200).json({ success: true, message });
   });
 
-  /**
-   * @desc    Reset password using OTP
-   * @route   POST /api/v1/auth/reset-password
-   * @access  Public
-   */
   resetPassword = asyncHandler(async (req, res) => {
     const { email, otp, newPassword } = req.body;
     console.log(`\n[HTTP ROUTE] 👉 POST /api/v1/auth/reset-password - Incoming request for email: ${email || 'none'}`);
@@ -212,11 +196,7 @@ class AuthController {
   completeTemporaryPasswordChange = asyncHandler(async (req, res) => {
     const { passwordChangeToken, newPassword } = req.body;
     const result = await authService.completeTemporaryPasswordChange(passwordChangeToken, newPassword);
-    res.cookie('vms_access_token', result.accessToken, getCookieOptions(req, 24 * 60 * 60 * 1000));
-
-    if (result.refreshToken) {
-      res.cookie('vms_refresh_token', result.refreshToken, getCookieOptions(req, 30 * 24 * 60 * 60 * 1000));
-    }
+    setAuthCookies(req, res, result.accessToken, result.refreshToken);
 
     res.status(200).json({
       success: true,
@@ -253,7 +233,6 @@ class AuthController {
     );
     res.status(200).json({ success: true, message });
   });
-
 }
 
 export default new AuthController();

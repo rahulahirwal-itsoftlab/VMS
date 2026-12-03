@@ -1,6 +1,6 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { AUTH_STATUS, useAuth } from "../../context/AuthContext";
-import { canAccessPath } from "../../config/permissions";
+import { canAccessPath, getRoutePermission } from "../../config/permissions";
 
 import LoadingSpinner from "../common/LoadingSpinner";
 
@@ -41,7 +41,17 @@ const ProtectedRoute = ({ children }) => {
   }
 
   if (!canAccessPath(user, location.pathname)) {
-    return <Navigate to="/403" replace />;
+    return (
+      <Navigate
+        to="/403"
+        state={{
+          from: location.pathname,
+          requiredPermission: getRoutePermission(location.pathname),
+          role: user?.role,
+        }}
+        replace
+      />
+    );
   }
 
   return children ? children : <Outlet />;

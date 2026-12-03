@@ -200,7 +200,7 @@ Frontend:
 
 Gaps:
 
-- Super Admin dashboard does not yet have full date filtering.
+-  Admin dashboard does not yet have full date filtering.
 - Revenue calculations need explicit formulas based on `Payment.status` and/or `Invoice.payment_status`.
 - Some frontend reports calculate in browser instead of optimized backend aggregates.
 - No failed login or suspicious admin activity panel.

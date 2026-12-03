@@ -1,26 +1,24 @@
 import prisma from "../../config/prisma.js";
 import ApiError from "../../utils/ApiError.js";
-import { generateAuthTokens, hashToken, verifyRefreshToken } from "../../utils/jwt.js";
+import {
+  REFRESH_TOKEN_TTL_MS,
+  generateAccessToken,
+  generateAuthTokens,
+  hashToken,
+  verifyRefreshTokenDetailed,
+} from "../../utils/jwt.js";
 import { AUTH_MESSAGES } from "./auth.constants.js";
 import { USER_ACCOUNT_STATUS } from "../users/user-status.constants.js";
 
-const parseExpiryToMs = (expiryStr, fallbackMs) => {
-  if (!expiryStr) return fallbackMs;
-  const match = String(expiryStr).trim().match(/^(\d+)([smhd])$/);
-  if (!match) return fallbackMs;
-  const val = parseInt(match[1], 10);
-  const unit = match[2];
-  if (unit === 's') return val * 1000;
-  if (unit === 'm') return val * 60 * 1000;
-  if (unit === 'h') return val * 60 * 60 * 1000;
-  if (unit === 'd') return val * 24 * 60 * 60 * 1000;
-  return fallbackMs;
+const CONCURRENT_REFRESH_GRACE_MS = 45 * 1000;
+
+const createAuthError = (statusCode, message, code) => {
+  const err = new ApiError(statusCode, message);
+  err.code = code;
+  return err;
 };
 
-export const REFRESH_TOKEN_TTL_MS = parseExpiryToMs(
-  process.env.REFRESH_TOKEN_EXPIRY || process.env.REFRESH_TOKEN_EXPIRES_IN,
-  30 * 24 * 60 * 60 * 1000
-);
+export { REFRESH_TOKEN_TTL_MS };
 
 class SessionService {
   /**
@@ -47,123 +45,139 @@ class SessionService {
    * Validates the browser refresh session and issues a new access token and refresh token (sliding expiration).
    */
   async rotateSession({ oldRefreshToken, userAgent = null, ipAddress = null }) {
-    if (!oldRefreshToken) {
+    if (!oldRefreshToken || typeof oldRefreshToken !== 'string') {
       console.log("[AUTH] Refresh request missing session token");
-      throw new ApiError(401, AUTH_MESSAGES.UNAUTHORIZED);
+      throw createAuthError(401, AUTH_MESSAGES.UNAUTHORIZED, 'REFRESH_TOKEN_MISSING');
     }
 
-    const decoded = verifyRefreshToken(oldRefreshToken);
-    if (!decoded || !decoded.id) {
-      console.log("[AUTH] Refresh session expired");
-      throw new ApiError(401, AUTH_MESSAGES.UNAUTHORIZED);
+    const verification = verifyRefreshTokenDetailed(oldRefreshToken);
+    if (!verification.valid || !verification.decoded?.id) {
+      const isExpired = verification.reason === 'EXPIRED';
+      console.log(`[AUTH] Refresh token ${isExpired ? 'expired' : 'invalid'}`);
+      throw createAuthError(
+        401,
+        isExpired ? 'Session expired. Please log in again.' : AUTH_MESSAGES.UNAUTHORIZED,
+        verification.code || (isExpired ? 'REFRESH_TOKEN_EXPIRED' : 'INVALID_REFRESH_TOKEN'),
+      );
     }
 
     const oldHash = hashToken(oldRefreshToken);
     const now = new Date();
 
-    let session = await prisma.userSession.findUnique({
+    const session = await prisma.userSession.findUnique({
       where: { token_hash: oldHash },
       include: { user: true },
     });
 
-    // Check if this token was replaced recently (e.g. concurrent tabs, page refresh during in-flight silent refresh)
-    if (!session) {
-      session = await prisma.userSession.findFirst({
-        where: {
-          replaced_by: oldHash,
-          revoked_at: null,
-        },
-        include: { user: true },
-        orderBy: { updated_at: 'desc' },
-      });
-    }
-
-    // Multi-tab grace period: if another tab refreshed the token within the last 45 seconds
-    if (!session) {
-      const recentSession = await prisma.userSession.findFirst({
-        where: {
-          user_id: decoded.id,
-          revoked_at: null,
-          expires_at: { gt: now },
-        },
-        include: { user: true },
-        orderBy: { updated_at: 'desc' },
-      });
-
-      if (
-        recentSession &&
-        recentSession.user &&
-        recentSession.user.status === USER_ACCOUNT_STATUS.ACTIVE &&
-        !recentSession.user.deleted_at &&
-        recentSession.expires_at > now
-      ) {
-        console.log("[AUTH] Refresh request matched recent active session within grace period");
-        const { accessToken, refreshToken: newRefreshToken } = generateAuthTokens(
-          recentSession.user.id,
-          recentSession.user.role,
-        );
-        const newHash = hashToken(newRefreshToken);
-        await prisma.userSession.update({
-          where: { id: recentSession.id },
-          data: {
-            token_hash: newHash,
-            replaced_by: oldHash,
-            expires_at: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
-            user_agent: userAgent || recentSession.user_agent,
-            ip_address: ipAddress || recentSession.ip_address,
-            updated_at: now,
-          },
-        }).catch(() => {});
-        await prisma.user.update({
-          where: { id: recentSession.user.id },
-          data: { refresh_token: newRefreshToken },
-        }).catch(() => {});
-        return { accessToken, refreshToken: newRefreshToken, user: recentSession.user };
+    if (session) {
+      const user = session.user;
+      if (!user || user.status !== USER_ACCOUNT_STATUS.ACTIVE || user.deleted_at !== null) {
+        console.log("[AUTH] Refresh session rejected for inactive account");
+        throw createAuthError(401, AUTH_MESSAGES.UNAUTHORIZED, 'UNAUTHENTICATED');
       }
 
-      console.log("[AUTH] Refresh session revoked or not found");
-      throw new ApiError(401, AUTH_MESSAGES.UNAUTHORIZED);
+      if (session.revoked_at) {
+        console.log("[AUTH] Session revoked");
+        throw createAuthError(401, 'Session expired or invalidated. Please log in again.', 'SESSION_REVOKED');
+      }
+
+      if (session.expires_at < now) {
+        console.log("[AUTH] Session expired");
+        throw createAuthError(401, 'Session expired. Please log in again.', 'REFRESH_TOKEN_EXPIRED');
+      }
+
+      const { accessToken, refreshToken: newRefreshToken } = generateAuthTokens(user.id, user.role);
+      const newHash = hashToken(newRefreshToken);
+      const newExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
+
+      await prisma.userSession.update({
+        where: { id: session.id },
+        data: {
+          token_hash: newHash,
+          replaced_by: oldHash,
+          expires_at: newExpiresAt,
+          user_agent: userAgent || session.user_agent,
+          ip_address: ipAddress || session.ip_address,
+          updated_at: now,
+        },
+      });
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { refresh_token: newRefreshToken },
+      }).catch(() => {});
+
+      console.log("[AUTH] Sliding session window extended & tokens renewed");
+      return { accessToken, refreshToken: newRefreshToken, user };
     }
 
-    const user = session.user;
-    if (user.status !== USER_ACCOUNT_STATUS.ACTIVE || user.deleted_at !== null) {
-      console.log("[AUTH] Refresh session rejected for inactive account");
-      throw new ApiError(401, AUTH_MESSAGES.UNAUTHORIZED);
-    }
-
-    if (session.revoked_at) {
-      console.log("[AUTH] Session revoked");
-      throw new ApiError(401, 'Session expired or invalidated. Please log in again.');
-    }
-
-    if (session.expires_at < now) {
-      console.log("[AUTH] Session expired");
-      throw new ApiError(401, 'Session expired. Please log in again.');
-    }
-
-    const { accessToken, refreshToken: newRefreshToken } = generateAuthTokens(user.id, user.role);
-    const newHash = hashToken(newRefreshToken);
-    const newExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
-
-    await prisma.userSession.update({
-      where: { id: session.id },
-      data: {
-        token_hash: newHash,
+    // Concurrent multi-tab / reload grace check ONLY for this exact replaced token within 45s.
+    const replacedSession = await prisma.userSession.findFirst({
+      where: {
         replaced_by: oldHash,
-        expires_at: newExpiresAt,
-        user_agent: userAgent || session.user_agent,
-        ip_address: ipAddress || session.ip_address,
-        updated_at: now,
       },
+      include: { user: true },
+      orderBy: { updated_at: 'desc' },
     });
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { refresh_token: newRefreshToken },
-    }).catch(() => {});
+    if (replacedSession) {
+      if (replacedSession.revoked_at) {
+        console.log("[AUTH] Replaced refresh token belongs to a revoked session");
+        throw createAuthError(401, 'Session expired or invalidated. Please log in again.', 'SESSION_REVOKED');
+      }
 
-    console.log("[AUTH] Sliding session window extended & tokens renewed");
-    return { accessToken, refreshToken: newRefreshToken, user };
+      if (replacedSession.expires_at < now) {
+        console.log("[AUTH] Replaced refresh session expired");
+        throw createAuthError(401, 'Session expired. Please log in again.', 'REFRESH_TOKEN_EXPIRED');
+      }
+
+      const user = replacedSession.user;
+      if (!user || user.status !== USER_ACCOUNT_STATUS.ACTIVE || user.deleted_at !== null) {
+        throw createAuthError(401, AUTH_MESSAGES.UNAUTHORIZED, 'UNAUTHENTICATED');
+      }
+
+      const updatedAtMs = replacedSession.updated_at ? new Date(replacedSession.updated_at).getTime() : 0;
+      const withinGraceWindow = updatedAtMs > 0 && (now.getTime() - updatedAtMs) <= CONCURRENT_REFRESH_GRACE_MS;
+
+      if (!withinGraceWindow) {
+        console.log("[AUTH] Stale refresh token presented outside grace window");
+        throw createAuthError(401, 'Session expired or invalidated. Please log in again.', 'REFRESH_TOKEN_REUSED');
+      }
+
+      // Preserve the already-issued current refresh token on concurrent duplicate requests so neither tab invalidates the other.
+      if (user.refresh_token && hashToken(user.refresh_token) === replacedSession.token_hash) {
+        const accessToken = generateAccessToken(user.id, user.role);
+        console.log("[AUTH] Concurrent refresh served within grace window while preserving current refresh token");
+        return { accessToken, refreshToken: user.refresh_token, user };
+      }
+
+      const { accessToken, refreshToken: newRefreshToken } = generateAuthTokens(user.id, user.role);
+      const newHash = hashToken(newRefreshToken);
+      const newExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
+
+      await prisma.userSession.update({
+        where: { id: replacedSession.id },
+        data: {
+          token_hash: newHash,
+          replaced_by: oldHash,
+          expires_at: newExpiresAt,
+          user_agent: userAgent || replacedSession.user_agent,
+          ip_address: ipAddress || replacedSession.ip_address,
+          updated_at: now,
+        },
+      });
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { refresh_token: newRefreshToken },
+      }).catch(() => {});
+
+      console.log("[AUTH] Concurrent grace refresh renewed tokens");
+      return { accessToken, refreshToken: newRefreshToken, user };
+    }
+
+    console.log("[AUTH] Refresh session revoked or not found");
+    throw createAuthError(401, AUTH_MESSAGES.UNAUTHORIZED, 'SESSION_REVOKED');
   }
 
   /**
@@ -175,7 +189,10 @@ class SessionService {
 
     await prisma.userSession.updateMany({
       where: {
-        token_hash: tokenHash,
+        OR: [
+          { token_hash: tokenHash },
+          { replaced_by: tokenHash },
+        ],
         revoked_at: null,
       },
       data: {

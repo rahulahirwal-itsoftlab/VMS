@@ -1,4 +1,4 @@
-import { ROLE_LABELS } from "../config/permissions";
+import { ROLES, ROLE_LABELS } from "../config/permissions";
 
 export const titleCaseWords = (value = "") =>
   String(value)
@@ -10,7 +10,14 @@ export const titleCaseWords = (value = "") =>
 
 export const formatRoleLabel = (role = "") => {
   if (!role) return "";
-  return ROLE_LABELS[role] || titleCaseWords(String(role).replaceAll("_", " "));
+  const rawRole = typeof role === "object" ? role.value || role.name || role.role || "" : role;
+  const trimmed = String(rawRole).trim();
+  if (!trimmed) return "";
+  const normalizedKey = trimmed.toUpperCase().replace(/[\s-]+/g, "_");
+  if (normalizedKey === ROLES.SUPER_ADMIN || normalizedKey === "SUPERADMIN") {
+    return ROLE_LABELS[ROLES.SUPER_ADMIN];
+  }
+  return ROLE_LABELS[normalizedKey] || ROLE_LABELS[trimmed] || titleCaseWords(trimmed.replaceAll("_", " "));
 };
 
 export const formatEnumLabel = (value = "") => {

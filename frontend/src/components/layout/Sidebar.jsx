@@ -1,4 +1,5 @@
 import {
+  Warehouse,
   ChevronLeft,
   ChevronRight,
   X,
@@ -9,6 +10,8 @@ import {
   Bell,
   Users,
   ShoppingCart,
+  PackagePlus,
+  GitCompareArrows,
   ClipboardCheck,
   GitCompare,
   Wallet,
@@ -16,12 +19,87 @@ import {
 
 import LogoIcon from "../common/LogoIcon";
 import { navigation } from "../../constants/navigation";
-import { hasPermission } from "../../config/permissions";
+import { hasPermission, normalizeRoleKey } from "../../config/permissions";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { useSidebar } from "../../context/SidebarContext";
 import SidebarItem from "./SidebarItem";
 import { formatRoleLabel } from "../../utils/displayFormatters";
+import { isWarehouseAuthenticated, getWarehouseUser } from "../../pages/Warehouse/warehouseAuth";
+
+const WAREHOUSE_DEMO_NAVIGATION = [
+  {
+    section: "WAREHOUSE",
+    items: [
+      {
+        title: "Overview",
+        icon: LayoutDashboard,
+        path: "/warehouse",
+        activePaths: ["/warehouse"],
+      },
+      {
+        title: "Warehouses",
+        icon: Warehouse,
+        path: "/warehouse/warehouses",
+        activePaths: ["/warehouse/warehouses"],
+      },
+      {
+        title: "Item Master",
+        icon: ShoppingCart,
+        path: "/warehouse/items",
+        activePaths: ["/warehouse/items"],
+      },
+      {
+        title: "Stock Details",
+        icon: ClipboardCheck,
+        path: "/warehouse/stock",
+        activePaths: ["/warehouse/stock"],
+      },
+      {
+        title: "Receipt Documents",
+        icon: ClipboardCheck,
+        path: "/warehouse/receipt-documents",
+        activePaths: ["/warehouse/receipt-documents"],
+      },
+      {
+        title: "Stock Inward",
+        icon: Receipt,
+        path: "/warehouse/inward",
+        activePaths: ["/warehouse/inward"],
+      },
+      {
+        title: "Stock Outward",
+        icon: GitCompare,
+        path: "/warehouse/outward",
+        activePaths: ["/warehouse/outward"],
+      },
+      {
+        title: "Transfers",
+        icon: Wallet,
+        path: "/warehouse/transfers",
+        activePaths: ["/warehouse/transfers"],
+      },
+      {
+        title: "Adjustments",
+        icon: Users,
+        path: "/warehouse/adjustments",
+        activePaths: ["/warehouse/adjustments"],
+      },
+      {
+        title: "Movements",
+        icon: History,
+        path: "/warehouse/movements",
+        activePaths: ["/warehouse/movements"],
+      },
+      {
+        title: "Reports",
+        icon: FileBarChart2,
+        path: "/warehouse/reports",
+        activePaths: ["/warehouse/reports"],
+      },
+    ],
+  },
+];
 
 const SUPER_ADMIN_NAVIGATION = [
   {
@@ -42,6 +120,12 @@ const SUPER_ADMIN_NAVIGATION = [
         icon: Receipt,
         path: "/invoices",
         activePaths: ["/invoices"],
+      },
+      {
+        title: "Three-Way Matching",
+        icon: GitCompare,
+        path: "/three-way-matching",
+        activePaths: ["/three-way-matching"],
       },
       {
         title: "Reports",
@@ -75,6 +159,29 @@ const SUPER_ADMIN_NAVIGATION = [
       },
     ],
   },
+  {
+    section: "WAREHOUSE",
+    items: [
+      {
+        title: "Warehouse",
+        icon: Warehouse,
+        path: "/warehouse",
+        activePaths: [
+          "/warehouse",
+          "/warehouse/warehouses",
+          "/warehouse/items",
+          "/warehouse/stock",
+          "/warehouse/receipt-documents",
+          "/warehouse/inward",
+          "/warehouse/outward",
+          "/warehouse/transfers",
+          "/warehouse/adjustments",
+          "/warehouse/movements",
+          "/warehouse/reports",
+        ],
+      },
+    ],
+  },
 ];
 
 const CASE_MANAGER_NAVIGATION = [
@@ -98,6 +205,18 @@ const CASE_MANAGER_NAVIGATION = [
         activePaths: ["/vendors"],
       },
       {
+        title: "Product Request",
+        icon: PackagePlus,
+        path: "/product-requests",
+        activePaths: ["/product-requests"],
+      },
+      {
+        title: "Compare Quotation",
+        icon: GitCompareArrows,
+        path: "/compare-quotations",
+        activePaths: ["/compare-quotations"],
+      },
+      {
         title: "Purchase Orders",
         icon: ShoppingCart,
         path: "/purchase-orders",
@@ -107,7 +226,7 @@ const CASE_MANAGER_NAVIGATION = [
         title: "Receipt Documents",
         icon: ClipboardCheck,
         path: "/receipt-documents",
-        activePaths: ["/receipt-documents"],
+        activePaths: ["/receipt-documents", "/receipt-documents/new"],
       },
       {
         title: "Invoices",
@@ -132,6 +251,29 @@ const CASE_MANAGER_NAVIGATION = [
         icon: Bell,
         path: "/notifications",
         activePaths: ["/notifications"],
+      },
+    ],
+  },
+  {
+    section: "WAREHOUSE",
+    items: [
+      {
+        title: "Warehouse",
+        icon: Warehouse,
+        path: "/warehouse",
+        activePaths: [
+          "/warehouse",
+          "/warehouse/warehouses",
+          "/warehouse/items",
+          "/warehouse/stock",
+          "/warehouse/receipt-documents",
+          "/warehouse/inward",
+          "/warehouse/outward",
+          "/warehouse/transfers",
+          "/warehouse/adjustments",
+          "/warehouse/movements",
+          "/warehouse/reports",
+        ],
       },
     ],
   },
@@ -165,6 +307,29 @@ const TEAM_LEAD_NAVIGATION = [
       },
     ],
   },
+  {
+    section: "WAREHOUSE",
+    items: [
+      {
+        title: "Warehouse",
+        icon: Warehouse,
+        path: "/warehouse",
+        activePaths: [
+          "/warehouse",
+          "/warehouse/warehouses",
+          "/warehouse/items",
+          "/warehouse/stock",
+          "/warehouse/receipt-documents",
+          "/warehouse/inward",
+          "/warehouse/outward",
+          "/warehouse/transfers",
+          "/warehouse/adjustments",
+          "/warehouse/movements",
+          "/warehouse/reports",
+        ],
+      },
+    ],
+  },
 ];
 
 const Sidebar = () => {
@@ -177,11 +342,15 @@ const Sidebar = () => {
   const { user } = useAuth();
   const { unreadCount } = useNotifications();
 
-  const isSuperAdmin = user?.role === "SUPER_ADMIN";
-  const isCaseManager = user?.role === "CASE_MANAGER";
-  const isTeamLead = user?.role === "TEAM_LEAD";
+  const normalizedRole = normalizeRoleKey(user?.role);
+  const isSuperAdmin = normalizedRole === "SUPER_ADMIN";
+  const isCaseManager = normalizedRole === "CASE_MANAGER";
+  const isTeamLead = normalizedRole === "TEAM_LEAD";
+  const warehouseDemoUser = !user && isWarehouseAuthenticated() ? getWarehouseUser() : null;
+  const activeUser = user || warehouseDemoUser;
 
   const getNavigationSections = () => {
+    if (warehouseDemoUser) return WAREHOUSE_DEMO_NAVIGATION;
     if (isSuperAdmin) return SUPER_ADMIN_NAVIGATION;
     if (isCaseManager) return CASE_MANAGER_NAVIGATION;
     if (isTeamLead) return TEAM_LEAD_NAVIGATION;
@@ -192,9 +361,6 @@ const Sidebar = () => {
     for (const rawSection of navigation) {
       const sectionTitle = rawSection.section;
       const filteredItems = rawSection.items.filter((item) => {
-        if (item.title === "Three-Way Matching" && user?.role === "SUPER_ADMIN") {
-          return false;
-        }
         return (
           hasPermission(user, item.permission) &&
           (!item.allowedRoles || item.allowedRoles.includes(user?.role)) &&
@@ -228,7 +394,9 @@ const Sidebar = () => {
 
   const compact = collapsed && !mobileOpen;
 
-  const profileName = `${user?.first_name ?? ""} ${user?.last_name ?? ""}`.trim() || user?.name || user?.email || "User";
+  const profileName = activeUser
+    ? `${activeUser.first_name ?? ""} ${activeUser.last_name ?? ""}`.trim() || activeUser.name || activeUser.email || "User"
+    : "User";
   const notificationBadge = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : undefined;
 
   return (
@@ -325,7 +493,7 @@ const Sidebar = () => {
 
         {/* Animated Profile Footer with Soft Lift & Glass Card */}
         <div className="shrink-0 border-t border-sky-200/60 dark:border-slate-800/80 p-3 bg-sky-100/40 dark:bg-slate-900/60 backdrop-blur-md">
-          {!compact && user && (
+          {!compact && activeUser && (
             <div className="group flex items-center gap-3 rounded-2xl border border-sky-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-800/80 p-2.5 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:border-[#0090B8]/40">
               <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-[#0090B8] to-sky-400 text-white font-extrabold text-sm shadow-md shadow-sky-500/20 group-hover:scale-105 transition-transform">
                 {profileName.charAt(0).toUpperCase()}
@@ -337,7 +505,7 @@ const Sidebar = () => {
                   {profileName}
                 </h3>
                 <p className="truncate text-[10px] font-bold text-[#0090B8] dark:text-[#00E5FF] uppercase tracking-wider">
-                  {formatRoleLabel(user.role)}
+                  {warehouseDemoUser ? "Warehouse Admin" : formatRoleLabel(activeUser?.role)}
                 </p>
               </div>
             </div>

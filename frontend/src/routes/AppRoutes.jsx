@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import DashboardLayout from "../layouts/DashboardLayout";
 
 import ProtectedRoute from "../components/auth/ProtectedRoute";
+import WarehouseProtectedRoute from "../pages/Warehouse/WarehouseProtectedRoute";
 import { AUTH_STATUS, useAuth } from "../context/AuthContext";
 import { getDashboardPathForRole } from "../config/roleDashboard";
 import LoadingSpinner from "../components/common/LoadingSpinner";
@@ -34,6 +35,9 @@ const VendorList = lazyWithRetry(() => import("../pages/Vendors/VendorList"));
 const AddVendor = lazyWithRetry(() => import("../pages/Vendors/AddVendor"));
 const FinanceHeadVendorReview = lazyWithRetry(() => import("../pages/Vendors/FinanceHeadVendorReview"));
 
+const ProductRequestsList = lazyWithRetry(() => import("../pages/ProductRequests/ProductRequestsList"));
+const CompareQuotationsList = lazyWithRetry(() => import("../pages/CompareQuotations/CompareQuotationsList"));
+const CompareQuotationWorkspace = lazyWithRetry(() => import("../pages/CompareQuotations/CompareQuotationWorkspace"));
 const PurchaseOrderList = lazyWithRetry(() => import("../pages/PurchaseOrders/PurchaseOrderList"));
 const PurchaseOrderCreate = lazyWithRetry(() => import("../pages/PurchaseOrders/PurchaseOrderCreate"));
 const PurchaseOrderDetails = lazyWithRetry(() => import("../pages/PurchaseOrders/PurchaseOrderDetails"));
@@ -52,6 +56,7 @@ const PaymentCreate = lazyWithRetry(() => import("../pages/Payments/PaymentCreat
 const MatchingList = lazyWithRetry(() => import("../pages/ThreeWayMatching/MatchingList"));
 const MatchingDetail = lazyWithRetry(() => import("../pages/ThreeWayMatching/MatchingDetail"));
 const ReceiptDocuments = lazyWithRetry(() => import("../pages/ReceiptDocuments/ReceiptDocuments"));
+const ReceiptDocumentWorkspace = lazyWithRetry(() => import("../pages/ReceiptDocuments/ReceiptDocumentWorkspace"));
 
 const NotificationsList = lazyWithRetry(() => import("../pages/Notifications/NotificationsList"));
 
@@ -66,6 +71,18 @@ const POReport = lazyWithRetry(() => import("../pages/SuperAdminReports/POReport
 const InvoiceReport = lazyWithRetry(() => import("../pages/SuperAdminReports/InvoiceReport"));
 const PaymentReport = lazyWithRetry(() => import("../pages/SuperAdminReports/PaymentReport"));
 const AuditLogsList = lazyWithRetry(() => import("../pages/SuperAdminReports/AuditLogsList"));
+
+const WarehouseDashboard = lazyWithRetry(() => import("../pages/Warehouse/WarehouseDashboard"));
+const WarehouseMaster = lazyWithRetry(() => import("../pages/Warehouse/WarehouseMaster"));
+const ItemMaster = lazyWithRetry(() => import("../pages/Warehouse/ItemMaster"));
+const StockDetails = lazyWithRetry(() => import("../pages/Warehouse/StockDetails"));
+const StockInward = lazyWithRetry(() => import("../pages/Warehouse/StockInward"));
+const StockOutward = lazyWithRetry(() => import("../pages/Warehouse/StockOutward"));
+const StockTransfers = lazyWithRetry(() => import("../pages/Warehouse/StockTransfers"));
+const StockAdjustments = lazyWithRetry(() => import("../pages/Warehouse/StockAdjustments"));
+const StockMovements = lazyWithRetry(() => import("../pages/Warehouse/StockMovements"));
+const WarehouseReports = lazyWithRetry(() => import("../pages/Warehouse/WarehouseReports"));
+const WarehouseLogin = lazyWithRetry(() => import("../pages/Warehouse/WarehouseLogin"));
 
 const Login = lazyWithRetry(() => import("../pages/Auth/Login"));
 const ForgotPassword = lazyWithRetry(() => import("../pages/Auth/ForgotPassword"));
@@ -111,6 +128,7 @@ const AppRoutes = () => {
     <Routes>
       {/* Auth Routes */}
       <Route path="/login" element={renderLazyRoute(Login, "Loading login...")} />
+      <Route path="/warehouse/login" element={renderLazyRoute(WarehouseLogin, "Loading warehouse login...")} />
       <Route
         path="/api/health"
         element={
@@ -160,6 +178,14 @@ const AppRoutes = () => {
         <Route path="/finance-head/vendor-reviews" element={<Navigate to="/finance-head/vendors" replace />} />
         <Route path="/finance-head/vendors/:vendorId/review" element={renderLazyRoute(FinanceHeadVendorReview, "Loading vendor review...")} />
 
+        {/* Product Requests */}
+        <Route path="/product-requests" element={renderLazyRoute(ProductRequestsList, "Loading product requests...")} />
+
+        {/* Compare Quotations */}
+        <Route path="/compare-quotations" element={renderLazyRoute(CompareQuotationsList, "Loading quotation comparisons...")} />
+        <Route path="/compare-quotations/new" element={renderLazyRoute(CompareQuotationWorkspace, "Loading comparison workspace...")} />
+        <Route path="/compare-quotations/:id" element={renderLazyRoute(CompareQuotationWorkspace, "Loading quotation comparison...")} />
+
         {/* Purchase Orders */}
         <Route path="/purchase-orders" element={renderLazyRoute(PurchaseOrderList, "Loading purchase orders...")} />
         <Route path="/purchase-orders/new" element={renderLazyRoute(PurchaseOrderCreate, "Loading purchase order form...")} />
@@ -185,6 +211,8 @@ const AppRoutes = () => {
         <Route path="/three-way-matching" element={renderLazyRoute(MatchingList, "Loading matching queue...")} />
         <Route path="/three-way-matching/:id" element={renderLazyRoute(MatchingDetail, "Loading matching detail...")} />
         <Route path="/receipt-documents" element={renderLazyRoute(ReceiptDocuments, "Loading receipt documents...")} />
+        <Route path="/receipt-documents/new" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
+        <Route path="/receipt-documents/:id" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document...")} />
 
         {/* Notifications */}
         <Route path="/notifications" element={renderLazyRoute(NotificationsList, "Loading notifications...")} />
@@ -215,6 +243,30 @@ const AppRoutes = () => {
         <Route path="/audit-logs" element={renderLazyRoute(AuditLogsList, "Loading audit logs...")} />
         <Route path="/finance-head/audit-logs" element={renderLazyRoute(AuditLogsList, "Loading audit logs...")} />
         <Route path="/super-admin/audit-logs" element={renderLazyRoute(AuditLogsList, "Loading audit logs...")} />
+
+      </Route>
+
+      {/* Warehouse Management (Protected by Warehouse static auth or VMS session) */}
+      <Route
+        element={
+          <WarehouseProtectedRoute>
+            <DashboardLayout />
+          </WarehouseProtectedRoute>
+        }
+      >
+        <Route path="/warehouse" element={renderLazyRoute(WarehouseDashboard, "Loading warehouse dashboard...")} />
+        <Route path="/warehouse/warehouses" element={renderLazyRoute(WarehouseMaster, "Loading warehouses...")} />
+        <Route path="/warehouse/items" element={renderLazyRoute(ItemMaster, "Loading item master...")} />
+        <Route path="/warehouse/stock" element={renderLazyRoute(StockDetails, "Loading stock inventory...")} />
+        <Route path="/warehouse/receipt-documents" element={renderLazyRoute(ReceiptDocuments, "Loading receipt documents...")} />
+        <Route path="/warehouse/receipt-documents/new" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
+        <Route path="/warehouse/receipt-documents/:id" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document...")} />
+        <Route path="/warehouse/inward" element={renderLazyRoute(StockInward, "Loading stock inward...")} />
+        <Route path="/warehouse/outward" element={renderLazyRoute(StockOutward, "Loading stock outward...")} />
+        <Route path="/warehouse/transfers" element={renderLazyRoute(StockTransfers, "Loading stock transfers...")} />
+        <Route path="/warehouse/adjustments" element={renderLazyRoute(StockAdjustments, "Loading stock adjustments...")} />
+        <Route path="/warehouse/movements" element={renderLazyRoute(StockMovements, "Loading stock movements...")} />
+        <Route path="/warehouse/reports" element={renderLazyRoute(WarehouseReports, "Loading warehouse reports...")} />
       </Route>
 
       {/* 403 */}

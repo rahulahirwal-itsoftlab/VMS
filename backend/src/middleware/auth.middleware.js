@@ -1,4 +1,4 @@
-import { verifyAccessToken } from '../utils/jwt.js';
+import { verifyAccessTokenDetailed } from '../utils/jwt.js';
 import ApiError from '../utils/ApiError.js';
 import { AUTH_MESSAGES } from '../modules/auth/auth.constants.js';
 import { UserEntity } from '../zodSchema/index.js';
@@ -15,33 +15,10 @@ const authError = (statusCode, message, code) => {
 /**
  * Middleware to protect routes by verifying a JWT access token.
  *
- * - Reads the Bearer token from the Authorization header.
- * - Verifies the JWT signature and expiry.
+ * - Reads the Bearer token from the Authorization header or HttpOnly cookie.
+ * - Verifies the JWT signature, purpose, and expiry.
  * - Fetches the user record from the database to attach a rich `req.user` object.
  * - Rejects requests where the user is deleted or inactive.
- *
- * req.user shape:
- * {
- *   id: string,
- *   email: string,
-
-/**
- * Middleware to protect routes by verifying a JWT access token.
- *
- * - Reads the Bearer token from the Authorization header.
- * - Verifies the JWT signature and expiry.
- * - Fetches the user record from the database to attach a rich `req.user` object.
- * - Rejects requests where the user is deleted or inactive.
- *
- * req.user shape:
- * {
- *   id: string,
- *   email: string,
- *   role: string,
- *   first_name: string | null,
- *   last_name: string | null,
- *   is_active: boolean,
- * }
  */
 export const protect = async (req, res, next) => {
   try {
@@ -58,11 +35,18 @@ export const protect = async (req, res, next) => {
       throw authError(401, AUTH_MESSAGES.UNAUTHORIZED, 'UNAUTHENTICATED');
     }
 
-    const decoded = verifyAccessToken(token);
+    const verification = verifyAccessTokenDetailed(token);
 
-    if (!decoded) {
-      throw authError(401, AUTH_MESSAGES.TOKEN_EXPIRED, 'TOKEN_EXPIRED');
+    if (!verification.valid) {
+      const isExpired = verification.reason === 'EXPIRED';
+      throw authError(
+        401,
+        isExpired ? AUTH_MESSAGES.TOKEN_EXPIRED : 'Invalid authentication token.',
+        verification.code || (isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN'),
+      );
     }
+
+    const decoded = verification.decoded;
     const userId = decoded[UserEntity.columns.ID];
 
     // Fetch fresh user data from DB on every request for security and completeness.
@@ -88,9 +72,9 @@ export const protect = async (req, res, next) => {
           },
         },
       },
-    }), { attempts: 5, baseDelayMs: 500, maxDelayMs: 3000 });
+    }), { attempts: 3, baseDelayMs: 300, maxDelayMs: 1500 });
 
-    if (!user || user.deleted_at !== null) { 
+    if (!user || user.deleted_at !== null) {
       throw authError(401, AUTH_MESSAGES.UNAUTHORIZED, 'UNAUTHENTICATED');
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Eye,
@@ -14,6 +14,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import { toast } from "sonner";
 import { getDashboardPathForRole } from "../../config/roleDashboard";
+import { AUTH_SESSION_CLEARED_EVENT, consumeSessionExpiredReason } from "../../services/authSession";
 import authBgLight from "../../assets/auth-bg-light.png";
 
 // Generate static positions for background floating stars/particles
@@ -65,6 +66,17 @@ const Login = () => {
     }
   }, [bootstrapping, isAuthenticated, navigate, preservedRoute, user]);
 
+  useEffect(() => {
+    if (!bootstrapping && !isAuthenticated) {
+      const reason = consumeSessionExpiredReason();
+      if (reason === "expired") {
+        toast.info("Your session expired. Please sign in again.");
+      }
+    }
+  }, [bootstrapping, isAuthenticated]);
+
+  const formRef = useRef(null);
+  const userInteractedRef = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({
     email: "",
@@ -77,8 +89,46 @@ const Login = () => {
 
   const stars = useMemo(() => generateStars(32), []);
 
+  const resetLoginForm = useCallback(() => {
+    userInteractedRef.current = false;
+    setShowPassword(false);
+    setError("");
+    setFormData({
+      email: "",
+      password: "",
+      rememberMe: true,
+    });
+    if (formRef.current) {
+      formRef.current.reset();
+    }
+  }, []);
+
+  useEffect(() => {
+    resetLoginForm();
+    const timer = window.setTimeout(() => {
+      if (!userInteractedRef.current && formRef.current) {
+        formRef.current.reset();
+        setFormData((prev) =>
+          prev.email || prev.password
+            ? { ...prev, email: "", password: "" }
+            : prev
+        );
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [location.key, resetLoginForm]);
+
+  useEffect(() => {
+    const handleSessionCleared = () => {
+      resetLoginForm();
+    };
+    window.addEventListener(AUTH_SESSION_CLEARED_EVENT, handleSessionCleared);
+    return () => window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, handleSessionCleared);
+  }, [resetLoginForm]);
+
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
+    userInteractedRef.current = true;
     setFormData((prev) => ({
       ...prev,
       [name]: type === "checkbox" ? checked : value,
@@ -306,7 +356,7 @@ const Login = () => {
             </AnimatePresence>
 
             {/* Form Fields */}
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form ref={formRef} onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
               {/* Email Field */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
@@ -316,7 +366,12 @@ const Login = () => {
                   <Mail size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                   <input
                     type="email"
+                    id="login-email"
                     name="email"
+                    onFocus={() => {
+                      userInteractedRef.current = true;
+                    }}
+                    autoComplete="off"
                     value={formData.email}
                     onChange={handleChange}
                     required
@@ -344,7 +399,12 @@ const Login = () => {
                   <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                   <input
                     type={showPassword ? "text" : "password"}
+                    id="login-password"
                     name="password"
+                    onFocus={() => {
+                      userInteractedRef.current = true;
+                    }}
+                    autoComplete="off"
                     value={formData.password}
                     onChange={handleChange}
                     required

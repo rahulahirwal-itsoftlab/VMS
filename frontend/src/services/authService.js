@@ -23,6 +23,18 @@ const INTERNAL_ERROR_PATTERNS = [
   /P20\d{2}/i,
 ];
 
+const hasCookieSessionHint = () => {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const val = localStorage.getItem("vms_remember_me");
+      return val === "true" || val === "false";
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+};
+
 const getSafeAuthErrorMessage = (err) => {
   const responseMessage = err?.response?.data?.message;
   const responseCode = err?.response?.data?.code;
@@ -161,14 +173,32 @@ export const resetPassword = async ({ email, otp, newPassword }) => {
   }
 };
 
-
 export const logout = async () => {
+  const accessToken = getAccessToken();
+  const refreshToken = getRefreshToken();
+
+  clearAuthSession();
   try {
-    await api.post("/v1/auth/logout");
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.removeItem("vms_session_expired_reason");
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    await api.post(
+      "/v1/auth/logout",
+      refreshToken ? { refreshToken } : {},
+      {
+        __skipAuthClear: true,
+        __skipAuthRedirect: true,
+        __skipAuthRefresh: true,
+        ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
+      }
+    );
   } catch {
     // ignore network/auth errors during logout
-  } finally {
-    clearAuthSession();
   }
 };
 
@@ -182,22 +212,29 @@ export const getCurrentUser = async () => {
   try {
     const accessToken = getAccessToken();
     const refreshToken = getRefreshToken();
+    const canRefresh = Boolean(refreshToken) || hasCookieSessionHint();
 
-    if (accessToken && isTokenExpiringSoon(accessToken, 60)) {
-      if (refreshToken) {
-        console.log("[AUTH] Access token expiring soon; proactively refreshing before profile fetch");
-        try {
-          await refreshAccessToken();
-        } catch (refreshErr) {
-          console.warn("[AUTH] Proactive refresh during profile fetch deferred:", refreshErr?.message || refreshErr);
-        }
-      }
-    } else if (!accessToken && refreshToken) {
-      console.log("[AUTH] No access token found but refresh token exists; attempting restoration via refresh");
+    if ((!accessToken || isTokenExpiringSoon(accessToken, 60)) && canRefresh) {
+      console.log("[AUTH] Access token missing/expiring; refreshing before profile fetch");
       try {
         await refreshAccessToken();
       } catch (refreshErr) {
-        console.warn("[AUTH] Initial refresh restoration deferred:", refreshErr?.message || refreshErr);
+        const refreshStatus = refreshErr?.response?.status;
+        const refreshCode = refreshErr?.response?.data?.code;
+        if (refreshStatus === 401 || refreshStatus === 403) {
+          console.log("[AUTH] Refresh failed with 401/403 during profile fetch: Session expired");
+          return null;
+        }
+        if (
+          refreshStatus === 503 ||
+          refreshCode === "DATABASE_UNAVAILABLE" ||
+          refreshStatus >= 500 ||
+          !refreshErr?.response
+        ) {
+          console.warn("[AUTH] Refresh deferred during profile fetch:", refreshErr?.message || refreshErr);
+          throw refreshErr;
+        }
+        throw refreshErr;
       }
     } else if (accessToken) {
       console.log("[AUTH] Existing access token found");
@@ -236,15 +273,20 @@ export const getCurrentUser = async () => {
       } catch (refreshErr) {
         const refreshStatus = refreshErr?.response?.status;
         const refreshCode = refreshErr?.response?.data?.code;
-        if (refreshStatus === 503 || refreshCode === "DATABASE_UNAVAILABLE" || !refreshErr?.response) {
-          console.log("[AUTH] Authentication restoration deferred because refresh is unavailable");
-          throw refreshErr;
         if (refreshStatus === 401 || refreshStatus === 403) {
           console.log("[AUTH] Refresh failed with 401/403: Session expired");
           return null;
         }
-        throw refreshErr;
+        if (
+          refreshStatus === 503 ||
+          refreshCode === "DATABASE_UNAVAILABLE" ||
+          refreshStatus >= 500 ||
+          !refreshErr?.response
+        ) {
+          console.log("[AUTH] Authentication restoration deferred because refresh is unavailable");
+          throw refreshErr;
         }
+        throw refreshErr;
       }
     }
 
@@ -253,12 +295,15 @@ export const getCurrentUser = async () => {
       throw err;
     }
 
-    console.log("[AUTH] Authentication restoration failed");
-    return null;
+    if (status === 403) {
+      console.log("[AUTH] Authentication restoration failed");
+      return null;
+    }
+
+    throw err;
   }
 };
 
 export const isAuthenticated = () => {
   return hasAuthTokens();
 };
-

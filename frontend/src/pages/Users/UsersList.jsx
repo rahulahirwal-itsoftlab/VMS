@@ -54,6 +54,33 @@ import { formatRoleLabel } from "../../utils/displayFormatters";
 import { inputClass as sharedInputClass } from "../../utils/formStyles";
 import FilterSelect from "../../components/common/FilterSelect";
 
+const VALID_SORT_FIELDS = new Set([
+  "created_at",
+  "employee_id",
+  "first_name",
+  "last_name",
+  "email",
+  "role",
+  "status",
+]);
+
+const isRequestCanceled = (err) =>
+  err?.code === "ERR_CANCELED" ||
+  err?.name === "CanceledError" ||
+  err?.name === "AbortError";
+
+const resolveUsersErrorMessage = (err) => {
+  const serverMessage = err?.response?.data?.message;
+  if (
+    typeof serverMessage === "string" &&
+    serverMessage.trim() &&
+    err?.response?.status !== 500
+  ) {
+    return serverMessage.trim();
+  }
+  return getErrorMessage(err, "Failed to load user directory.");
+};
+
 const ROLE_RANK = {
   SUPER_ADMIN: 5,
   FINANCE_HEAD: 4,
@@ -105,17 +132,42 @@ const UsersList = () => {
   const [error, setError] = useState(null);
 
   // ── Filters & Search ───────────────────────────────────────────────────────
-  const [filters, setFilters] = useState({
-    search: searchParams.get("search") || "",
-    role: searchParams.get("role") || "",
-    status: searchParams.get("status") || "",
-    page: Number(searchParams.get("page")) || 1,
-    limit: Number(searchParams.get("limit")) || 10,
-    sortField: searchParams.get("sortField") || "created_at",
-    sortOrder: searchParams.get("sortOrder") || "desc",
+  const [filters, setFilters] = useState(() => {
+    const rawRole = (searchParams.get("role") || "").trim();
+    const rawStatus = (searchParams.get("status") || "").trim();
+    const rawSortField = (searchParams.get("sortField") || "created_at").trim();
+    const rawSortOrder = (searchParams.get("sortOrder") || "desc").trim();
+    const rawPage = Number.parseInt(searchParams.get("page"), 10);
+    const rawLimit = Number.parseInt(searchParams.get("limit"), 10);
+
+    return {
+      search: searchParams.get("search") || "",
+      role: Object.values(ROLES).includes(rawRole) ? rawRole : "",
+      status: [
+        USER_ACCOUNT_STATUS.ACTIVE,
+        USER_ACCOUNT_STATUS.DEACTIVATED,
+      ].includes(rawStatus)
+        ? rawStatus
+        : "",
+      page: Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1,
+      limit:
+        Number.isFinite(rawLimit) && rawLimit > 0
+          ? Math.min(rawLimit, 100)
+          : 10,
+      sortField: VALID_SORT_FIELDS.has(rawSortField)
+        ? rawSortField
+        : "created_at",
+      sortOrder: rawSortOrder === "asc" ? "asc" : "desc",
+    };
   });
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const searchTimer = useRef(null);
+  const usersAbortRef = useRef(null);
+  const loadRequestSeqRef = useRef(0);
+  const setSearchParamsRef = useRef(setSearchParams);
+  useEffect(() => {
+    setSearchParamsRef.current = setSearchParams;
+  }, [setSearchParams]);
 
   // ── Detail & Drawer State ──────────────────────────────────────────────────
   const [selectedUser, setSelectedUser] = useState(null);
@@ -166,18 +218,25 @@ const UsersList = () => {
 
   // ── Load User Directory ────────────────────────────────────────────────────
   const loadUsers = useCallback(async (params) => {
+    const requestId = ++loadRequestSeqRef.current;
+    usersAbortRef.current?.abort();
+    const controller = new AbortController();
+    usersAbortRef.current = controller;
+
     try {
       setLoading(true);
       setError(null);
       const query = { ...params };
-      if (!query.search.trim()) delete query.search;
+      if (!String(query.search || "").trim()) delete query.search;
       if (!query.role) delete query.role;
       if (!query.status) delete query.status;
 
-      const res = await getUsers(query);
+      const res = await getUsers(query, { signal: controller.signal });
+      if (requestId !== loadRequestSeqRef.current) return;
+
       setUsers(res.users || []);
-      setTotal(res.pagination.totalRecords || 0);
-      setTotalPages(res.pagination.totalPages || 1);
+      setTotal(res.pagination?.totalRecords || 0);
+      setTotalPages(res.pagination?.totalPages || 1);
       setSummary(
         res.summary || {
           activeAccounts: 0,
@@ -186,13 +245,17 @@ const UsersList = () => {
         },
       );
     } catch (err) {
+      if (isRequestCanceled(err) || requestId !== loadRequestSeqRef.current) {
+        return;
+      }
       console.error(err);
-      const msg =
-        err?.response?.data?.message || "Failed to load user directory.";
+      const msg = resolveUsersErrorMessage(err);
       setError(msg);
       notify.error(msg);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -207,12 +270,28 @@ const UsersList = () => {
       params.sortField = filters.sortField;
     if (filters.sortOrder !== "desc") params.sortOrder = filters.sortOrder;
 
-    setSearchParams(params, { replace: true });
+    const nextQuery = new URLSearchParams(params).toString();
+    const currentQuery =
+      typeof window !== "undefined"
+        ? window.location.search.replace(/^\?/, "")
+        : "";
+    if (nextQuery !== currentQuery) {
+      setSearchParamsRef.current(params, { replace: true });
+    }
+
     loadUsers(filters);
-  }, [filters, loadUsers, setSearchParams]);
+  }, [filters, loadUsers]);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(searchTimer.current);
+      usersAbortRef.current?.abort();
+    };
+  }, []);
 
   // Load static role lookup lists once
   useEffect(() => {
+    let active = true;
     const fetchLookups = async () => {
       try {
         const [r, branches, designations, regions] = await Promise.all([
@@ -221,15 +300,19 @@ const UsersList = () => {
           getDesignationsLookup(),
           getRegionsLookup(),
         ]);
+        if (!active) return;
         setLookupRoles(r);
         setLookupBranches(branches);
         setLookupDesignations(designations);
         setLookupRegions(regions);
       } catch (err) {
-        console.error(err);
+        if (active) console.error(err);
       }
     };
     fetchLookups();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // ── Debounced Search Handler ───────────────────────────────────────────────
@@ -338,7 +421,7 @@ const UsersList = () => {
     }
     if (editForm.role === "SUPER_ADMIN" && !editForm.superAdminConfirmed) {
       errors.superAdminConfirmed =
-        "Confirmation required to assign Super Admin authority";
+        "Confirmation required to assign Admin authority";
     }
     const phoneRes = validateIndianPhone(editForm.phone);
     if (editForm.phone && !phoneRes.isValid) {
@@ -698,8 +781,17 @@ const UsersList = () => {
 
       {/* Error state alert */}
       {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => loadUsers(filters)}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60 transition"
+          >
+            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+            Retry
+          </button>
         </div>
       )}
 
@@ -1352,7 +1444,7 @@ const UsersList = () => {
                                   ⚠️ High Privilege Assignment
                                 </p>
                                 <p className="mt-1 text-xs leading-relaxed text-red-700">
-                                  You are upgrading this account to Super Admin
+                                  You are upgrading this account to Admin
                                   privileges.
                                 </p>
                               </div>

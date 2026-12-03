@@ -143,6 +143,9 @@ export const createPurchaseOrderSchema = z.object({
     requester: z.string().trim().optional(),
     buyer: z.string().trim().optional(),
     quotationDate: z.preprocess((val) => (val ? new Date(val) : undefined), z.date().optional()),
+    productRequestId: z.string().uuid('Invalid Product Request ID').optional(),
+    quotationComparisonId: z.string().uuid('Invalid Quotation Comparison ID').optional(),
+    selectedQuotationId: z.string().uuid('Invalid Quotation ID').optional(),
   }),
 });
 
@@ -177,6 +180,7 @@ export const updatePurchaseOrderSchema = z.object({
     requester: z.string().trim().optional(),
     buyer: z.string().trim().optional(),
     quotationDate: z.preprocess((val) => (val ? new Date(val) : undefined), z.date().optional()),
+    productRequestId: z.string().uuid('Invalid Product Request ID').optional(),
   }),
 });
 

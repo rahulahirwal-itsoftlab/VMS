@@ -1,5 +1,7 @@
 import { ArrowLeft, ChevronDown, Copy, Plus, Trash2, CreditCard, Calendar, CheckCircle2 } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { getProductRequestById } from "../../services/productRequestService";
+import { getQuotationComparisonById } from "../../services/quotationComparisonService";
 import { useEffect, useRef, useState } from "react";
 import { COMPANY_CONFIG } from "../../config/company";
 
@@ -154,8 +156,13 @@ const PurchaseOrderCreate = () => {
     quotationDate: "",
   });
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const productRequestId = searchParams.get("productRequestId");
+  const comparisonId = searchParams.get("comparisonId");
   const isEditMode = Boolean(id);
   const [loadingPO, setLoadingPO] = useState(false);
+  const [linkedProductRequest, setLinkedProductRequest] = useState(null);
+  const [linkedComparison, setLinkedComparison] = useState(null);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -246,6 +253,138 @@ const PurchaseOrderCreate = () => {
     };
     fetchPOForEdit();
   }, [id]);
+
+  useEffect(() => {
+    if (isEditMode || !productRequestId) {
+      setLinkedProductRequest(null);
+      return;
+    }
+    let active = true;
+    const loadProductRequest = async () => {
+      try {
+        const pr = await getProductRequestById(productRequestId);
+        if (!active || !pr) return;
+        if (!["APPROVED", "PARTIALLY_ORDERED"].includes(pr.status)) {
+          notify.error("Only Approved or Partially Ordered Product Requests can be converted into a Purchase Order.");
+          return;
+        }
+        const remainingQty = Number(pr.remainingQuantity ?? pr.quantity ?? 0);
+        if (remainingQty <= 0) {
+          notify.error("This Product Request has already been completely converted into Purchase Orders.");
+          return;
+        }
+        setLinkedProductRequest(pr);
+        const formattedDelivery = pr.requiredDate ? String(pr.requiredDate).slice(0, 10) : "";
+        setFormData((prev) => ({
+          ...prev,
+          purchaseRequisitionNumber: pr.requestNumber || prev.purchaseRequisitionNumber,
+          department: pr.department || prev.department,
+          requester: pr.requesterName || prev.requester,
+          expectedDelivery: formattedDelivery || prev.expectedDelivery,
+          notes:
+            prev.notes ||
+            `Created from Product Request ${pr.requestNumber} (${pr.productName})`,
+          items: [
+            {
+              ...emptyItem,
+              itemCode: pr.productCode || "",
+              itemName: pr.productName || "",
+              description: pr.productDescription || pr.businessJustification || "",
+              quantity: String(remainingQty),
+              rate: String(Number(pr.estimatedUnitPrice || 0)),
+              gstRate: "18",
+              unit: pr.unit || "PCS",
+            },
+          ],
+        }));
+      } catch (error) {
+        if (active) {
+          notify.error(getErrorMessage(error, "Unable to load linked Product Request"));
+        }
+      }
+    };
+    loadProductRequest();
+    return () => {
+      active = false;
+    };
+  }, [isEditMode, productRequestId]);
+
+  useEffect(() => {
+    if (isEditMode || !comparisonId) {
+      setLinkedComparison(null);
+      return;
+    }
+    let active = true;
+    const loadComparison = async () => {
+      try {
+        const cmp = await getQuotationComparisonById(comparisonId);
+        if (!active || !cmp) return;
+        if (cmp.status === "PO_GENERATED" || cmp.generatedPoId) {
+          notify.error("A Purchase Order has already been generated for this comparison.");
+          return;
+        }
+        if (cmp.status !== "APPROVED") {
+          notify.error("Only Approved quotation comparisons can be converted into a Purchase Order.");
+          return;
+        }
+        const selectedQuotation = (cmp.quotations || []).find(
+          (q) => q.id === cmp.recommendedQuotationId,
+        );
+        if (!selectedQuotation) {
+          notify.error("Recommended vendor quotation is missing from this comparison.");
+          return;
+        }
+        const validItems = (selectedQuotation.items || []).filter((it) => !it.isMissing);
+        if (!validItems.length) {
+          notify.error("Selected quotation contains no valid line items.");
+          return;
+        }
+        const extraCharges = validItems.reduce(
+          (sum, it) => sum + Number(it.deliveryCharges || 0) + Number(it.otherCharges || 0),
+          0,
+        );
+        setLinkedComparison(cmp);
+        setVendorQuery(cmp.recommendedVendor?.name || selectedQuotation.vendor?.name || "");
+        const pr = cmp.productRequest;
+        setFormData((prev) => ({
+          ...prev,
+          vendorId: selectedQuotation.vendorId,
+          purchaseRequisitionNumber: pr?.requestNumber || prev.purchaseRequisitionNumber,
+          department: cmp.department || pr?.department || prev.department,
+          requester: cmp.requesterName || pr?.requesterName || prev.requester,
+          expectedDelivery: pr?.requiredDate ? String(pr.requiredDate).slice(0, 10) : prev.expectedDelivery,
+          quotationDate: selectedQuotation.quotationDate ? String(selectedQuotation.quotationDate).slice(0, 10) : prev.quotationDate,
+          terms: selectedQuotation.paymentTerms || prev.terms,
+          otherCharges: String(Number(extraCharges.toFixed(2))),
+          notes:
+            prev.notes ||
+            `Generated from Comparison ${cmp.comparisonNumber} (Quotation ${selectedQuotation.quotationNumber})`,
+          items: validItems.map((it) => {
+            const qty = Number(it.quantity || 1);
+            const netRate = qty > 0 ? Number((Number(it.taxableAmount || 0) / qty).toFixed(2)) : Number(it.unitPrice || 0);
+            return {
+              ...emptyItem,
+              itemCode: "",
+              itemName: it.itemName || "",
+              description: it.description || it.specifications || "",
+              quantity: String(qty),
+              rate: String(netRate),
+              gstRate: String(Number(it.gstRate || 0)),
+              unit: it.unit || "PCS",
+            };
+          }),
+        }));
+      } catch (error) {
+        if (active) {
+          notify.error(getErrorMessage(error, "Unable to load linked quotation comparison"));
+        }
+      }
+    };
+    loadComparison();
+    return () => {
+      active = false;
+    };
+  }, [isEditMode, comparisonId]);
 
   useEffect(() => {
     if (!formData.vendorId) {
@@ -430,9 +569,21 @@ const PurchaseOrderCreate = () => {
       }
     }
 
+    if (!isEditMode && linkedProductRequest) {
+      const remainingQty = Number(linkedProductRequest.remainingQuantity || 0);
+      const requestedQty = formData.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      if (requestedQty > remainingQty + 0.0001) {
+        notify.error(`Total ordered quantity (${requestedQty}) cannot exceed remaining Product Request quantity (${remainingQty}).`);
+        return;
+      }
+    }
+
     try {
       setSubmitting(true);
       const payload = {
+        productRequestId: !isEditMode && linkedProductRequest?.id ? linkedProductRequest.id : undefined,
+        quotationComparisonId: !isEditMode && linkedComparison?.id ? linkedComparison.id : undefined,
+        selectedQuotationId: !isEditMode && linkedComparison?.recommendedQuotationId ? linkedComparison.recommendedQuotationId : undefined,
         vendorId: formData.vendorId,
         orderDate: formData.orderDate,
         expectedDelivery: formData.expectedDelivery,
@@ -520,6 +671,50 @@ const PurchaseOrderCreate = () => {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-6">
+
+          {linkedComparison && (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/30 p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-bold text-emerald-900 dark:text-emerald-200">
+                    Linked Quotation Comparison: {linkedComparison.comparisonNumber}
+                  </p>
+                  <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
+                    Recommended Vendor: <span className="font-bold">{linkedComparison.recommendedVendor?.name}</span> • Approved Amount:{" "}
+                    <span className="font-bold">{linkedComparison.currency} {Number(linkedComparison.recommendedAmount || 0).toLocaleString("en-IN")}</span>
+                  </p>
+                </div>
+                <Link
+                  to={`/compare-quotations/${linkedComparison.id}`}
+                  className="text-xs font-bold text-[#0090B8] hover:underline"
+                >
+                  View Comparison
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {linkedProductRequest && (
+            <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/80 dark:bg-sky-950/30 p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-bold text-sky-900 dark:text-sky-200">
+                    Linked Product Request: {linkedProductRequest.requestNumber}
+                  </p>
+                  <p className="mt-0.5 text-xs text-sky-800 dark:text-sky-300">
+                    {linkedProductRequest.productName} • Dept: {linkedProductRequest.department} • Remaining Qty:{" "}
+                    <span className="font-bold">{linkedProductRequest.remainingQuantity}</span> of {linkedProductRequest.quantity} {linkedProductRequest.unit || ""}
+                  </p>
+                </div>
+                <Link
+                  to="/product-requests"
+                  className="text-xs font-bold text-[#0090B8] hover:underline"
+                >
+                  Back to Product Requests
+                </Link>
+              </div>
+            </div>
+          )}
 
           {/* STEP 1: PURCHASE ORDER DETAILS */}
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">

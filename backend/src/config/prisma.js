@@ -21,7 +21,7 @@ const parsePositiveInt = (value, fallback) => {
 };
 
 const NODE_ENV = process.env.NODE_ENV || 'development';
-const DEFAULT_POOL_MAX = NODE_ENV === 'production' ? 5 : 3;
+const DEFAULT_POOL_MAX = NODE_ENV === 'production' ? 10 : 8;
 
 const normalizeDatabaseUrl = (url) => {
   validateDatabaseUrl(url);
@@ -55,7 +55,7 @@ const buildPoolConfig = () => {
     connectionString,
     max: parsePositiveInt(process.env.DB_POOL_MAX, DEFAULT_POOL_MAX),
     idleTimeoutMillis: parsePositiveInt(process.env.DB_IDLE_TIMEOUT_MS, defaultIdleTimeout),
-    connectionTimeoutMillis: parsePositiveInt(process.env.DB_CONNECTION_TIMEOUT_MS, 15000),
+    connectionTimeoutMillis: parsePositiveInt(process.env.DB_CONNECTION_TIMEOUT_MS, 10000),
     query_timeout: parsePositiveInt(process.env.DB_QUERY_TIMEOUT_MS, 30000),
     statement_timeout: parsePositiveInt(process.env.DB_STATEMENT_TIMEOUT_MS, 30000),
     keepAlive: process.env.DB_KEEP_ALIVE !== 'false',

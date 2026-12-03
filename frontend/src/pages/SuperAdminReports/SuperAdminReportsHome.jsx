@@ -7,7 +7,7 @@ import {
 const REPORT_CARDS = [
   {
     title: "Vendor Report",
-    description: "View all vendor registrations, statuses, categories, and activity summaries across the entire platform.",
+    description: "View all vendor registrations, status, categories, and activity summaries across the entire platform.",
     icon: Building2,
     path: "/super-admin/reports/vendors",
     color: "bg-violet-50 text-violet-600",
@@ -15,7 +15,7 @@ const REPORT_CARDS = [
   },
   {
     title: "Purchase Order Report",
-    description: "Analyze all purchase orders — amounts, statuses, vendor associations, and date-based summaries.",
+    description: "Analyze all purchase orders — amounts, status, vendor associations, and date-based summaries.",
     icon: ShoppingCart,
     path: "/super-admin/reports/purchase-orders",
     color: "bg-blue-50 text-blue-600",
@@ -23,7 +23,7 @@ const REPORT_CARDS = [
   },
   {
     title: "Invoice Report",
-    description: "Monitor invoice approvals, rejections, outstanding balances, overdue counts, and payment statuses.",
+    description: "Monitor invoice approvals, rejections, outstanding balances, overdue counts, and payment status.",
     icon: Receipt,
     path: "/super-admin/reports/invoices",
     color: "bg-amber-50 text-amber-600",
@@ -50,7 +50,7 @@ const SuperAdminReportsHome = () => {
           <FileBarChart2 size={22} />
         </div>
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Super Admin Reports</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Admin Reports</h1>
           <p className="mt-1 text-sm text-slate-500">
             Read-only reporting across the entire VMS platform. Filter, analyze, and export data.
           </p>

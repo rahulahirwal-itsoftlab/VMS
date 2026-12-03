@@ -201,6 +201,20 @@ const PurchaseOrderDetails = () => {
     if (!po) return [];
     return [
       { label: "Purchase Requisition", value: po.purchaseRequisitionNumber },
+      {
+        label: "Linked Product Request",
+        value: po.productRequest
+          ? `${po.productRequest.requestNumber} — ${po.productRequest.productName || ""}`.trim()
+          : null,
+      },
+      {
+        label: "Linked Comparison",
+        value: po.quotationComparison?.comparisonNumber || null,
+      },
+      {
+        label: "Selected Quotation",
+        value: po.selectedQuotation?.quotationNumber || null,
+      },
       { label: "Department", value: po.department },
       { label: "Cost Center", value: po.costCenter },
       { label: "Requester", value: po.requester },

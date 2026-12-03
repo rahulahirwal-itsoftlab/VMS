@@ -14,11 +14,13 @@ const authorize = (allowedAccess) => (req, res, next) => {
     }
 
     const userRole = req.user.role;
+    const normalizedRole = String(userRole || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
     const userPermissions = req.user.permissions || [];
     const allowed = Array.isArray(allowedAccess) ? allowedAccess : [allowedAccess];
 
     const isAllowed =
       allowed.includes(userRole) ||
+      allowed.includes(normalizedRole) ||
       allowed.some((permission) => userPermissions.includes(permission));
 
     if (!isAllowed) {

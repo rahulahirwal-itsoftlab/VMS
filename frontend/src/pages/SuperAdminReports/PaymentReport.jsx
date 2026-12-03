@@ -223,8 +223,8 @@ const PaymentReport = () => {
           <FilterSelect
             value={filters.status}
             onChange={(nextValue) => updateFilter("status", nextValue)}
-            options={PAYMENT_STATUS_OPTIONS.map((s) => ({ value: s, label: s || "All Statuses" }))}
-            placeholder="All Statuses"
+            options={PAYMENT_STATUS_OPTIONS.map((s) => ({ value: s, label: s || "All Status" }))}
+            placeholder="All Status"
             className="w-full sm:w-48"
           />
           <FilterSelect

@@ -5,7 +5,12 @@ import {
   clearAuthSession,
   getAccessToken,
   getRefreshToken,
+<<<<<<< HEAD
   getStoredUser,
+=======
+  isTokenExpiringSoon,
+  setStoredUser,
+>>>>>>> 541c8ed96bc09d1383963829667aa78aa3fd1add
   updateStoredTokens,
 } from "../services/authSession";
 
@@ -34,7 +39,26 @@ const api = axios.create({
   },
 });
 
+let isRefreshing = false;
 let refreshPromise = null;
+let failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  const pending = failedQueue;
+  failedQueue = [];
+  for (const subscriber of pending) {
+    if (error) {
+      subscriber.reject(error);
+    } else {
+      subscriber.resolve(token);
+    }
+  }
+};
+
+const enqueueRefreshWaiter = () =>
+  new Promise((resolve, reject) => {
+    failedQueue.push({ resolve, reject });
+  });
 
 const PUBLIC_AUTH_PATHS = [
   "/v1/auth/login",
@@ -53,10 +77,45 @@ const isSkippedAuthPath = (url = "") =>
   PUBLIC_AUTH_PATHS.some((path) => url.includes(path)) ||
   url.includes("/health");
 
+const PUBLIC_UI_PATHS = [
+  "/login",
+  "/warehouse/login",
+  "/forgot-password",
+  "/reset-password",
+  "/activate-account",
+  "/change-temporary-password",
+];
+
+let redirectInProgress = false;
+let terminalAuthHandled = false;
+
+const markSessionExpiredNotice = () => {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem("vms_session_expired_reason", "expired");
+    }
+  } catch {
+    // ignore
+  }
+};
+
+const hasCookieSessionHint = () => {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const rememberPref = localStorage.getItem("vms_remember_me");
+      return rememberPref === "true" || rememberPref === "false";
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+};
+
 const redirectToLogin = () => {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || redirectInProgress) return;
   const path = window.location.pathname;
-  if (path === "/login") return;
+  if (PUBLIC_UI_PATHS.includes(path)) return;
+  redirectInProgress = true;
 
   const isInvalid =
     path === "/404" ||
@@ -73,12 +132,54 @@ const redirectToLogin = () => {
   }
 };
 
+const handleTerminalAuthFailure = ({ skipClear = false, skipRedirect = false } = {}) => {
+  if (terminalAuthHandled) return;
+  terminalAuthHandled = true;
+  if (!skipClear) {
+    markSessionExpiredNotice();
+    clearAuthSession();
+  }
+  if (!skipRedirect) {
+    redirectToLogin();
+  }
+};
+
+const getHeaderToken = (headers) => {
+  const authHeader =
+    typeof headers?.get === "function"
+      ? headers.get("Authorization")
+      : headers?.Authorization || headers?.authorization;
+  if (typeof authHeader !== "string") return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+};
+
+const setAuthHeader = (config, token) => {
+  config.headers = config.headers || {};
+  if (typeof config.headers.set === "function") {
+    config.headers.set("Authorization", `Bearer ${token}`);
+  }
+  config.headers.Authorization = `Bearer ${token}`;
+};
+
+const isTransientRefreshFailure = (err) => {
+  const status = err?.response?.status;
+  const code = err?.response?.data?.code;
+  return (
+    !err?.response ||
+    status === 503 ||
+    code === "DATABASE_UNAVAILABLE" ||
+    status >= 500
+  );
+};
+
 export const refreshAccessToken = async () => {
   if (refreshPromise) {
     console.log("[AUTH] Access token refresh already running; waiting");
     return refreshPromise;
   }
 
+  isRefreshing = true;
   refreshPromise = (async () => {
     console.log("[AUTH] Access token refresh started");
 
@@ -89,32 +190,79 @@ export const refreshAccessToken = async () => {
       {
         headers: { "Content-Type": "application/json" },
         withCredentials: true,
+        timeout: 60000,
       }
     );
-    const { accessToken, refreshToken: newRefreshToken } = response.data?.data || {};
+    const { accessToken, refreshToken: newRefreshToken, user } = response.data?.data || {};
     if (!accessToken) {
       throw new Error("Refresh did not return an access token");
     }
     updateStoredTokens(accessToken, newRefreshToken || storedRefreshToken);
+    if (user && !user.password && Array.isArray(user.permissions)) {
+      setStoredUser(user);
+    }
+    redirectInProgress = false;
+    terminalAuthHandled = false;
     broadcastAuthEvent(AUTH_EVENTS.SESSION_UPDATED);
     console.log("[AUTH] Access token refresh successful");
+    processQueue(null, accessToken);
     return accessToken;
-  })().finally(() => {
-    refreshPromise = null;
-  });
+  })()
+    .catch((err) => {
+      processQueue(err, null);
+      throw err;
+    })
+    .finally(() => {
+      isRefreshing = false;
+      refreshPromise = null;
+    });
 
   return refreshPromise;
 };
 
-api.interceptors.request.use((config) => {
+api.interceptors.request.use(async (config) => {
   const requestUrl = config.url || "";
   if (isSkippedAuthPath(requestUrl)) {
     return config;
   }
 
-  const token = getAccessToken();
+  // Wait for any active refresh before attaching an access token.
+  if (refreshPromise && !config.__skipAuthRefresh) {
+    try {
+      await refreshPromise;
+    } catch {
+      // Preserve existing token state if in-flight refresh failed transiently.
+    }
+  }
+
+  let token = getAccessToken();
+  const refreshToken = getRefreshToken();
+  const canAttemptRefresh = Boolean(refreshToken) || hasCookieSessionHint();
+
+  if (
+    !config.__skipAuthRefresh &&
+    !config.__isRetryRequest &&
+    canAttemptRefresh &&
+    (!token || isTokenExpiringSoon(token, 15))
+  ) {
+    try {
+      token = await refreshAccessToken();
+    } catch (refreshError) {
+      const refreshStatus = refreshError?.response?.status;
+      if (refreshStatus === 401 || refreshStatus === 403) {
+        handleTerminalAuthFailure({
+          skipClear: Boolean(config.__skipAuthClear),
+          skipRedirect: Boolean(config.__skipAuthRedirect),
+        });
+        refreshError.__skipAuthRefresh = true;
+        return Promise.reject(refreshError);
+      }
+      token = getAccessToken();
+    }
+  }
+
   if (!token) {
-    if (config.__skipAuthRedirect || config.__skipAuthClear || getRefreshToken()) {
+    if (config.__skipAuthRedirect || config.__skipAuthClear || getRefreshToken() || hasCookieSessionHint()) {
       return config;
     }
     clearAuthSession();
@@ -123,6 +271,7 @@ api.interceptors.request.use((config) => {
   }
 
   if (token) {
+<<<<<<< HEAD
     config.headers = config.headers || {};
     config.headers.Authorization = `Bearer ${token}`;
     const storedUser = getStoredUser();
@@ -130,6 +279,11 @@ api.interceptors.request.use((config) => {
     if (orgId) {
       config.headers["X-Org-ID"] = orgId;
     }
+=======
+    terminalAuthHandled = false;
+    redirectInProgress = false;
+    setAuthHeader(config, token);
+>>>>>>> 541c8ed96bc09d1383963829667aa78aa3fd1add
   }
 
   return config;
@@ -142,6 +296,8 @@ api.interceptors.response.use(
     const status = error.response?.status;
 
     if (
+      error?.__skipAuthRefresh ||
+      !error?.config ||
       status !== 401 ||
       originalRequest.__isRetryRequest ||
       originalRequest.__skipAuthRefresh ||
@@ -150,36 +306,53 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    const sentToken = getHeaderToken(originalRequest.headers);
+    const latestToken = getAccessToken();
+
+    // Another request already rotated the token while this call was in-flight.
+    if (!isRefreshing && latestToken && latestToken !== sentToken && !isTokenExpiringSoon(latestToken, 10)) {
+      originalRequest.__isRetryRequest = true;
+      setAuthHeader(originalRequest, latestToken);
+      return api(originalRequest);
+    }
+
     console.log("[AUTH] Access token expired");
+
+    if (isRefreshing) {
+      try {
+        const queuedToken = await enqueueRefreshWaiter();
+        originalRequest.__isRetryRequest = true;
+        setAuthHeader(originalRequest, queuedToken);
+        return api(originalRequest);
+      } catch (queueError) {
+        if (isTransientRefreshFailure(queueError)) {
+          queueError.__skipAuthRefresh = true;
+        }
+        return Promise.reject(queueError);
+      }
+    }
 
     try {
       const token = await refreshAccessToken();
       originalRequest.__isRetryRequest = true;
-      originalRequest.headers = originalRequest.headers || {};
-      originalRequest.headers.Authorization = `Bearer ${token}`;
+      setAuthHeader(originalRequest, token);
       console.log("[AUTH] Original request retrying");
       return api(originalRequest);
     } catch (refreshError) {
       const refreshStatus = refreshError.response?.status;
-      const refreshCode = refreshError.response?.data?.code;
 
-      if (
-        refreshStatus === 503 ||
-        refreshCode === "DATABASE_UNAVAILABLE" ||
-        !refreshError.response
-      ) {
+      if (isTransientRefreshFailure(refreshError)) {
         console.log("[AUTH] Refresh failed due to network/server unavailability; preserving session");
+        refreshError.__skipAuthRefresh = true;
         return Promise.reject(refreshError);
       }
 
       if (refreshStatus === 401 || refreshStatus === 403) {
         console.log("[AUTH] Refresh failed with 401/403: Session expired or invalid");
-        if (!originalRequest.__skipAuthClear) {
-          clearAuthSession();
-        }
-        if (!originalRequest.__skipAuthRedirect) {
-          redirectToLogin();
-        }
+        handleTerminalAuthFailure({
+          skipClear: Boolean(originalRequest.__skipAuthClear),
+          skipRedirect: Boolean(originalRequest.__skipAuthRedirect),
+        });
       }
       return Promise.reject(refreshError);
     }
@@ -187,4 +360,3 @@ api.interceptors.response.use(
 );
 
 export default api;
-

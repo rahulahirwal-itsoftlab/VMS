@@ -35,7 +35,7 @@ class AuditRepository {
       where: { id },
       include: {
         performed_by: {
-          select: { id: true, email: true, first_name: true, last_name: true, role: true },
+          select: { id: true, employee_id: true, email: true, first_name: true, last_name: true, role: true },
         },
       },
     });

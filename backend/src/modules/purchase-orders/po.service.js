@@ -5,6 +5,8 @@ import { ROLES } from '../../zodSchema/index.js';
 import { VENDOR_MESSAGES, isVendorApprovedAndActive } from '../vendors/vendor.constants.js';
 import prisma from '../../config/prisma.js';
 import notificationService from '../notifications/notification.service.js';
+import { ensureProductRequestSchema } from '../product-requests/productRequest.repository.js';
+import { ensureQuotationComparisonSchema } from '../quotation-comparisons/quotationComparison.repository.js';
 
 export const PO_STATUS = {
   CREATED: 'created',
@@ -333,14 +335,87 @@ class PurchaseOrderService {
         payload.orderDate,
       );
 
+      if (payload.productRequestId) {
+        await ensureProductRequestSchema();
+      }
+      if (payload.quotationComparisonId) {
+        await ensureQuotationComparisonSchema();
+      }
+
       const poNumber = await generatePoNumber();
 
       const created = await purchaseOrderRepository.transaction(async (tx) => {
+<<<<<<< HEAD
         const effectiveOrgId = payload.org_id || payload.OrgID || user?.org_id || user?.OrgID || 'e0a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b5c';
         const installmentsWithOrg = preparedInstallments.map((inst) => ({
           ...inst,
           org_id: effectiveOrgId,
         }));
+=======
+        let linkedRequest = null;
+        let orderedQtyDelta = 0;
+
+        if (payload.productRequestId) {
+          linkedRequest = await tx.productRequest.findUnique({
+            where: { id: payload.productRequestId },
+          });
+
+          if (!linkedRequest || linkedRequest.deleted_at) {
+            throw new ApiError(404, 'Linked Product Request not found.');
+          }
+
+          if (!['APPROVED', 'PARTIALLY_ORDERED'].includes(linkedRequest.status)) {
+            throw new ApiError(
+              409,
+              `Purchase Order can only be created from an approved Product Request (current status: ${linkedRequest.status}).`,
+            );
+          }
+
+          const totalRequestedInPO = taxCalculation.items.reduce(
+            (sum, item) => sum + Number(item.quantity || 0),
+            0,
+          );
+          const approvedTotalQty = Number(linkedRequest.quantity || 0);
+          const alreadyOrderedQty = Number(linkedRequest.ordered_quantity || 0);
+          const remainingQty = Number((approvedTotalQty - alreadyOrderedQty).toFixed(3));
+
+          if (remainingQty <= 0) {
+            throw new ApiError(
+              409,
+              'A Purchase Order has already been created for the full approved quantity of this Product Request.',
+            );
+          }
+
+          if (totalRequestedInPO > remainingQty + 1e-6) {
+            throw new ApiError(
+              400,
+              `PO quantity (${totalRequestedInPO}) exceeds the remaining approved Product Request quantity (${remainingQty}).`,
+            );
+          }
+
+          orderedQtyDelta = totalRequestedInPO;
+        }
+
+        let linkedComparison = null;
+        if (payload.quotationComparisonId) {
+          linkedComparison = await tx.quotationComparison.findUnique({
+            where: { id: payload.quotationComparisonId },
+          });
+
+          if (!linkedComparison || linkedComparison.deleted_at) {
+            throw new ApiError(404, 'Linked Quotation Comparison not found.');
+          }
+          if (linkedComparison.status === 'PO_GENERATED' || linkedComparison.generated_po_id) {
+            throw new ApiError(409, 'A Purchase Order has already been generated for this quotation comparison.');
+          }
+          if (linkedComparison.status !== 'APPROVED') {
+            throw new ApiError(409, `Purchase Order can only be created from an APPROVED quotation comparison (current status: ${linkedComparison.status}).`);
+          }
+          if (linkedComparison.recommended_vendor_id && linkedComparison.recommended_vendor_id !== payload.vendorId) {
+            throw new ApiError(400, 'Purchase Order vendor must match the approved recommended vendor.');
+          }
+        }
+>>>>>>> 541c8ed96bc09d1383963829667aa78aa3fd1add
 
         const po = await tx.purchaseOrder.create({
           data: {
@@ -361,10 +436,14 @@ class PurchaseOrderService {
             tax_summary: taxCalculation.summary,
             status: PO_STATUS.CREATED,
             po_type: payload.poType || 'STANDARD',
-            purchase_requisition_number: payload.purchaseRequisitionNumber || null,
-            department: payload.department || null,
+            purchase_requisition_number:
+              payload.purchaseRequisitionNumber || linkedRequest?.request_number || null,
+            product_request_id: linkedRequest?.id || null,
+            quotation_comparison_id: linkedComparison?.id || null,
+            selected_quotation_id: payload.selectedQuotationId || linkedComparison?.recommended_quotation_id || null,
+            department: payload.department || linkedRequest?.department || linkedComparison?.department || null,
             cost_center: payload.costCenter || null,
-            requester: payload.requester || null,
+            requester: payload.requester || linkedRequest?.requester_name || null,
             buyer: payload.buyer || null,
             quotation_date: payload.quotationDate ? new Date(payload.quotationDate) : null,
             installments: installmentsWithOrg.length > 0 ? {
@@ -375,8 +454,70 @@ class PurchaseOrderService {
             vendor: true,
             created_by: { select: { id: true, email: true, first_name: true, last_name: true, role: true } },
             installments: { orderBy: { installment_number: 'asc' } },
+            product_request: {
+              select: { id: true, request_number: true, status: true, quantity: true, ordered_quantity: true },
+            },
+            quotation_comparison: {
+              select: { id: true, comparison_number: true, status: true },
+            },
+            selected_quotation: {
+              select: { id: true, quotation_number: true, quotation_date: true, valid_until: true, grand_total: true },
+            },
           },
         });
+
+        if (linkedComparison) {
+          await tx.quotationComparison.update({
+            where: { id: linkedComparison.id },
+            data: {
+              status: 'PO_GENERATED',
+              generated_po_id: po.id,
+              po_generated_at: new Date(),
+            },
+          });
+        }
+
+        if (linkedRequest) {
+          const nextOrderedQty = Number(
+            (Number(linkedRequest.ordered_quantity || 0) + orderedQtyDelta).toFixed(3),
+          );
+          const nextPrStatus =
+            nextOrderedQty >= Number(linkedRequest.quantity || 0) - 1e-6
+              ? 'PO_CREATED'
+              : 'PARTIALLY_ORDERED';
+
+          await tx.productRequest.update({
+            where: { id: linkedRequest.id },
+            data: {
+              ordered_quantity: nextOrderedQty,
+              status: nextPrStatus,
+            },
+          });
+
+          await tx.approvalLog.create({
+            data: {
+              entity_type: 'product_request',
+              entity_id: linkedRequest.id,
+              action: 'PO_CREATED',
+              from_status: linkedRequest.status,
+              to_status: nextPrStatus,
+              performed_by_id: user.id,
+              remarks: `Purchase Order ${po.po_number} created for quantity ${orderedQtyDelta}.`,
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              entity_type: 'product_request',
+              entity_id: linkedRequest.id,
+              action: 'po_created',
+              from_status: linkedRequest.status,
+              to_status: nextPrStatus,
+              performed_by_id: user.id,
+              remarks: `Linked Purchase Order ${po.po_number} created from ${linkedRequest.request_number}.`,
+            },
+          });
+        }
 
         return po;
       });
@@ -468,6 +609,17 @@ class PurchaseOrderService {
     const existing = await purchaseOrderRepository.findById(id);
     if (!existing) throw new ApiError(404, 'Purchase order not found.');
     await this.assertCanMutatePurchaseOrder(existing, user);
+
+    const [linkedMatch, linkedPayment] = await Promise.all([
+      prisma.threeWayMatch.findFirst({ where: { purchase_order_id: id }, select: { id: true } }),
+      prisma.payment.findFirst({ where: { purchase_order_id: id }, select: { id: true } }),
+    ]);
+    if (linkedMatch) {
+      throw new ApiError(409, 'This Purchase Order cannot be modified because it is already linked to Three-Way Matching.');
+    }
+    if (linkedPayment) {
+      throw new ApiError(409, 'This Purchase Order cannot be modified because it is already linked to a Payment.');
+    }
 
     const vendor = await this.getAllowedVendorForPurchaseOrder(payload.vendorId, user);
     const currency = (payload.currency || existing.currency || 'INR').toUpperCase();

@@ -11,7 +11,7 @@ const input = "w-full rounded-xl border border-slate-300 bg-white px-4 py-3 outl
 
 const getInstRemaining = (inst) => {
   if (!inst) return 0; 
-  let rem = 0;
+  let rem;
   if (inst.remainingAmount !== undefined && inst.remainingAmount !== null) {
     rem = Number(inst.remainingAmount);
   } else if (inst.remaining_amount !== undefined && inst.remaining_amount !== null) {

@@ -1,4 +1,4 @@
-import { verifyAccessToken } from '../utils/jwt.js';
+import { verifyAccessTokenDetailed } from '../utils/jwt.js';
 import ApiError from '../utils/ApiError.js';
 import { AUTH_MESSAGES } from '../modules/auth/auth.constants.js';
 import { UserEntity } from '../zodSchema/index.js';
@@ -21,11 +21,18 @@ const authenticate = (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = verifyAccessToken(token);
+    const verification = verifyAccessTokenDetailed(token);
 
-    if (!decoded) {
-      throw authError(401, AUTH_MESSAGES.TOKEN_EXPIRED, 'TOKEN_EXPIRED');
+    if (!verification.valid) {
+      const isExpired = verification.reason === 'EXPIRED';
+      throw authError(
+        401,
+        isExpired ? AUTH_MESSAGES.TOKEN_EXPIRED : 'Invalid authentication token.',
+        verification.code || (isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN'),
+      );
     }
+
+    const decoded = verification.decoded;
 
     // Map the dynamic database column keys from the token payload back to a standard req.user structure
     req.user = {

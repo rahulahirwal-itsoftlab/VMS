@@ -88,6 +88,13 @@ model User {
   approval_logs                  AuditLog[]               @relation("AuditLogPerformedBy")
   delivery_challans_created      DeliveryChallan[]        @relation("DeliveryChallanCreatedBy")
   grns_created                   GoodsReceiptNote[]       @relation("GRNCreatedBy")
+  grns_assigned                  GoodsReceiptNote[]       @relation("GRNAssignedApprover")
+  grns_submitted                 GoodsReceiptNote[]       @relation("GRNSubmittedBy")
+  grns_reviewed                  GoodsReceiptNote[]       @relation("GRNReviewedBy")
+  grns_approved                  GoodsReceiptNote[]       @relation("GRNApprovedBy")
+  grns_rejected                  GoodsReceiptNote[]       @relation("GRNRejectedBy")
+  grns_updated                   GoodsReceiptNote[]       @relation("GRNUpdatedBy")
+  receipt_attachments_uploaded   ReceiptAttachment[]      @relation("ReceiptAttachmentUploadedBy")
   invoice_attachments_uploaded   InvoiceAttachment[]      @relation("InvoiceAttachmentUploadedBy")
   admin_reviews_done             Invoice[]                @relation("InvoiceAdminReviewedBy")
   invoices_created               Invoice[]                @relation("InvoiceCreatedBy")
@@ -115,6 +122,17 @@ model User {
   payments_created_old           PaymentOld[]             @relation("PaymentOldCreatedBy")
   payments_rejected_old          PaymentOld[]             @relation("PaymentOldRejectedBy")
   purchase_orders_created        PurchaseOrder[]          @relation("PurchaseOrderCreatedBy")
+  product_requests_requested     ProductRequest[]         @relation("ProductRequestRequester")
+  product_requests_created       ProductRequest[]         @relation("ProductRequestCreatedBy")
+  product_requests_approved      ProductRequest[]         @relation("ProductRequestApprovedBy")
+  product_requests_rejected      ProductRequest[]         @relation("ProductRequestRejectedBy")
+  comparisons_created            QuotationComparison[]    @relation("ComparisonCreatedBy")
+  comparisons_recommended        QuotationComparison[]    @relation("ComparisonRecommendedBy")
+  comparisons_submitted          QuotationComparison[]    @relation("ComparisonSubmittedBy")
+  comparisons_assigned           QuotationComparison[]    @relation("ComparisonAssignedApprover")
+  comparisons_reviewed           QuotationComparison[]    @relation("ComparisonReviewedBy")
+  comparisons_approved           QuotationComparison[]    @relation("ComparisonApprovedBy")
+  comparisons_rejected           QuotationComparison[]    @relation("ComparisonRejectedBy")
   matching_reviewed              ThreeWayMatch[]          @relation("MatchingAdminReviewedBy")
   matching_completed             ThreeWayMatch[]          @relation("MatchingCompletedBy")
   sessions                       UserSession[]
@@ -123,6 +141,14 @@ model User {
   vendor_documents_uploaded      VendorDocument[]         @relation("VendorDocumentUploadedBy")
   vendors_approved               Vendor[]                 @relation("VendorApprovedBy")
   vendors_created                Vendor[]                 @relation("VendorCreatedBy")
+  transfers_created              StockTransfer[]          @relation("TransferCreatedBy")
+  transfers_approved             StockTransfer[]          @relation("TransferApprovedBy")
+  adjustments_requested          StockAdjustment[]        @relation("AdjustmentRequestedBy")
+  adjustments_approved           StockAdjustment[]        @relation("AdjustmentApprovedBy")
+  stock_movements                StockMovement[]          @relation("StockMovementPerformedBy")
+  stock_inwards                  StockInward[]            @relation("StockInwardCreatedBy")
+  stock_outwards                 StockOutward[]           @relation("StockOutwardCreatedBy")
+  transfer_history_entries       StockTransferHistory[]   @relation("TransferHistoryPerformedBy")
 
   org_id                         String?                  @map("org_id")
   org                            Org?                     @relation(fields: [org_id], references: [id], onDelete: Cascade)
@@ -193,9 +219,12 @@ model Vendor {
   payment_approvals              PaymentApproval[]
   payments                       Payment[]
   purchase_orders                PurchaseOrder[]
+  recommended_comparisons        QuotationComparison[] @relation("ComparisonRecommendedVendor")
+  vendor_quotations              VendorQuotation[]
   documents                      VendorDocument[]
   approved_by                    User?               @relation("VendorApprovedBy", fields: [approved_by_id], references: [id])
   created_by                     User?               @relation("VendorCreatedBy", fields: [created_by_id], references: [id])
+  stock_inwards                  StockInward[]
 
   org_id                         String?                  @map("org_id")
   org                            Org?                     @relation(fields: [org_id], references: [id], onDelete: Cascade)
@@ -269,11 +298,15 @@ model PurchaseOrder {
   payment_type                String                @default("ONE_TIME")
   purchase_requisition_number String?
   quotation_date              DateTime?
+  product_request_id          String?
+  quotation_comparison_id     String?
+  selected_quotation_id       String?
   requester                   String?
   delivery_challan_items      DeliveryChallanItem[]
   delivery_challans           DeliveryChallan[]
   goods_receipt_items         GoodsReceiptItem[]
   grns                        GoodsReceiptNote[]
+  receipt_attachments         ReceiptAttachment[]
   invoice_attachments         InvoiceAttachment[]
   invoices                    Invoice[]
   ocr_documents               OCRDocument[]
@@ -283,14 +316,69 @@ model PurchaseOrder {
   installments                Installment[]
   created_by                  User?                 @relation("PurchaseOrderCreatedBy", fields: [created_by_id], references: [id])
   vendor                      Vendor                @relation(fields: [vendor_id], references: [id])
+  product_request             ProductRequest?       @relation(fields: [product_request_id], references: [id])
+  quotation_comparison        QuotationComparison?  @relation("PurchaseOrderComparison", fields: [quotation_comparison_id], references: [id])
+  selected_quotation          VendorQuotation?      @relation(fields: [selected_quotation_id], references: [id])
   three_way_matches           ThreeWayMatch[]
+  stock_inwards               StockInward[]
 
   org_id                         String?                  @map("org_id")
   org                            Org?                     @relation(fields: [org_id], references: [id], onDelete: Cascade)
   @@index([org_id])
   @@index([vendor_id])
   @@index([status])
+  @@index([product_request_id])
+  @@index([quotation_comparison_id])
   @@map("purchase_orders")
+}
+
+model ProductRequest {
+  id                     String          @id @default(uuid())
+  request_number         String          @unique
+  requester_id           String?
+  requester_name         String
+  requester_email        String?
+  department             String
+  product_name           String
+  product_code           String?
+  product_description    String?
+  unit                   String?
+  quantity               Decimal         @db.Decimal(14, 3)
+  ordered_quantity       Decimal         @default(0) @db.Decimal(14, 3)
+  estimated_unit_price   Decimal         @db.Decimal(14, 2)
+  total_estimated_amount Decimal         @db.Decimal(14, 2)
+  currency               String          @default("INR")
+  priority               String          @default("MEDIUM")
+  required_date          DateTime
+  request_date           DateTime        @default(now())
+  business_justification String
+  attachments            Json?
+  status                 String          @default("PENDING_TEAM_LEAD")
+  current_approval_level String?         @default("TEAM_LEAD")
+  required_approval_role String          @default("TEAM_LEAD")
+  clarification_remarks  String?
+  rejection_reason       String?
+  approved_by_id         String?
+  approved_at            DateTime?
+  rejected_by_id         String?
+  rejected_at            DateTime?
+  created_by_id          String?
+  deleted_at             DateTime?
+  created_at             DateTime        @default(now())
+  updated_at             DateTime        @updatedAt
+  requester              User?           @relation("ProductRequestRequester", fields: [requester_id], references: [id])
+  created_by             User?           @relation("ProductRequestCreatedBy", fields: [created_by_id], references: [id])
+  approved_by            User?           @relation("ProductRequestApprovedBy", fields: [approved_by_id], references: [id])
+  rejected_by            User?           @relation("ProductRequestRejectedBy", fields: [rejected_by_id], references: [id])
+  purchase_orders        PurchaseOrder[]
+  quotation_comparisons  QuotationComparison[]
+
+  @@index([status])
+  @@index([priority])
+  @@index([department])
+  @@index([created_by_id])
+  @@index([request_date])
+  @@map("product_requests")
 }
 
 model GoodsReceiptNote {
@@ -325,15 +413,49 @@ model GoodsReceiptNote {
   receipt_date        DateTime?
   delivery_challan_id String?
   received_by         String?
-  attachment_url      String?
-  attachment_name     String?
-  items               GoodsReceiptItem[]
-  created_by          User?              @relation("GRNCreatedBy", fields: [created_by_id], references: [id])
-  delivery_challan    DeliveryChallan?   @relation(fields: [delivery_challan_id], references: [id])
-  purchase_order      PurchaseOrder      @relation(fields: [purchase_order_id], references: [id])
-  vendor              Vendor             @relation(fields: [vendor_id], references: [id])
-  ocr_invoice_drafts  OCRInvoiceDraft[]
-  three_way_matches   ThreeWayMatch[]
+  attachment_url           String?
+  attachment_name          String?
+  warehouse_id             String?
+  department               String?
+  requested_by             String?
+  vendor_invoice_no        String?
+  delivery_reference       String?
+  goods_condition          String?               @default("GOOD_CONDITION")
+  supporting_documents     Json?
+  required_approval_role   String?
+  assigned_approver_id     String?
+  submitted_by_id          String?
+  submitted_at             DateTime?
+  reviewed_by_id           String?
+  reviewed_at              DateTime?
+  approved_by_id           String?
+  approved_at              DateTime?
+  rejected_by_id           String?
+  rejected_at              DateTime?
+  approval_remarks         String?
+  rejection_reason         String?
+  return_reason            String?
+  updated_by_id            String?
+  inventory_posting_status String                @default("PENDING")
+  inventory_posted_at      DateTime?
+  inventory_error          String?
+  stock_inward_id          String?
+  items                    GoodsReceiptItem[]
+  attachments              ReceiptAttachment[]
+  created_by               User?                 @relation("GRNCreatedBy", fields: [created_by_id], references: [id])
+  assigned_approver        User?                 @relation("GRNAssignedApprover", fields: [assigned_approver_id], references: [id])
+  submitted_by             User?                 @relation("GRNSubmittedBy", fields: [submitted_by_id], references: [id])
+  reviewed_by              User?                 @relation("GRNReviewedBy", fields: [reviewed_by_id], references: [id])
+  approved_by              User?                 @relation("GRNApprovedBy", fields: [approved_by_id], references: [id])
+  rejected_by              User?                 @relation("GRNRejectedBy", fields: [rejected_by_id], references: [id])
+  updated_by               User?                 @relation("GRNUpdatedBy", fields: [updated_by_id], references: [id])
+  warehouse                Warehouse?            @relation(fields: [warehouse_id], references: [id])
+  delivery_challan         DeliveryChallan?      @relation(fields: [delivery_challan_id], references: [id])
+  purchase_order           PurchaseOrder         @relation(fields: [purchase_order_id], references: [id])
+  vendor                   Vendor                @relation(fields: [vendor_id], references: [id])
+  ocr_invoice_drafts       OCRInvoiceDraft[]
+  three_way_matches        ThreeWayMatch[]
+  stock_inwards            StockInward[]
 
   org_id                         String?                  @map("org_id")
   org                            Org?                     @relation(fields: [org_id], references: [id], onDelete: Cascade)
@@ -341,6 +463,10 @@ model GoodsReceiptNote {
   @@index([vendor_id])
   @@index([purchase_order_id])
   @@index([delivery_challan_id])
+  @@index([warehouse_id])
+  @@index([status])
+  @@index([assigned_approver_id])
+  @@index([inventory_posting_status])
   @@map("goods_receipt_notes")
 }
 
@@ -357,18 +483,49 @@ model GoodsReceiptItem {
   unit_price            Decimal          @default(0) @db.Decimal(14, 2)
   gst_amount            Decimal          @default(0) @db.Decimal(14, 2)
   line_total            Decimal          @default(0) @db.Decimal(14, 2)
-  remarks               String?
-  created_at            DateTime         @default(now())
-  updated_at            DateTime         @updatedAt
-  goods_receipt_note    GoodsReceiptNote @relation(fields: [goods_receipt_note_id], references: [id], onDelete: Cascade)
-  purchase_order        PurchaseOrder    @relation(fields: [purchase_order_id], references: [id])
+  remarks                      String?
+  item_code                    String?
+  unit                         String?          @default("PCS")
+  inventory_item_id            String?
+  previously_received_quantity Decimal          @default(0) @db.Decimal(14, 3)
+  pending_quantity             Decimal          @default(0) @db.Decimal(14, 3)
+  item_condition               String?          @default("GOOD_CONDITION")
+  inspection_remarks           String?
+  created_at                   DateTime         @default(now())
+  updated_at                   DateTime         @updatedAt
+  goods_receipt_note           GoodsReceiptNote @relation(fields: [goods_receipt_note_id], references: [id], onDelete: Cascade)
+  purchase_order               PurchaseOrder    @relation(fields: [purchase_order_id], references: [id])
+  inventory_item               InventoryItem?   @relation(fields: [inventory_item_id], references: [id])
 
   org_id                         String?                  @map("org_id")
   org                            Org?                     @relation(fields: [org_id], references: [id], onDelete: Cascade)
   @@index([org_id])
   @@index([goods_receipt_note_id])
   @@index([purchase_order_id])
+  @@index([inventory_item_id])
   @@map("goods_receipt_items")
+}
+
+model ReceiptAttachment {
+  id                    String           @id @default(uuid())
+  goods_receipt_note_id String
+  purchase_order_id     String
+  category              String
+  original_file_name    String
+  file_name             String
+  storage_path          String
+  mime_type             String
+  file_size             Int
+  uploaded_by_id        String?
+  uploaded_at           DateTime         @default(now())
+  goods_receipt_note    GoodsReceiptNote @relation(fields: [goods_receipt_note_id], references: [id], onDelete: Cascade)
+  purchase_order        PurchaseOrder    @relation(fields: [purchase_order_id], references: [id])
+  uploaded_by           User?            @relation("ReceiptAttachmentUploadedBy", fields: [uploaded_by_id], references: [id])
+
+  @@index([goods_receipt_note_id])
+  @@index([purchase_order_id])
+  @@index([category])
+  @@map("receipt_attachments")
 }
 
 model DeliveryChallan {
@@ -1117,4 +1274,429 @@ enum OCRDocumentType {
   DELIVERY_CHALLAN
   GOODS_RECEIPT_NOTE
   OTHER
+}
+
+// ─── WAREHOUSE MANAGEMENT MODULE ─────────────────────────────────────────────
+
+model Warehouse {
+  id                    String            @id @default(uuid())
+  code                  String            @unique
+  name                  String
+  address               String?
+  city                  String?
+  state                 String?
+  country               String?           @default("India")
+  zip_code              String?
+  contact_person        String?
+  contact_email         String?
+  contact_phone         String?
+  status                String            @default("ACTIVE")
+  created_at            DateTime          @default(now())
+  updated_at            DateTime          @updatedAt
+  stocks                WarehouseStock[]
+  inward_receipts       StockInward[]
+  outward_issues        StockOutward[]
+  source_transfers      StockTransfer[]   @relation("SourceWarehouse")
+  destination_transfers StockTransfer[]   @relation("DestinationWarehouse")
+  movements             StockMovement[]
+  adjustments           StockAdjustment[]
+  goods_receipt_notes   GoodsReceiptNote[]
+
+  @@index([code])
+  @@index([status])
+  @@map("warehouses")
+}
+
+model InventoryItem {
+  id                  String                @id @default(uuid())
+  item_code           String                @unique
+  item_name           String
+  category            String
+  description         String?
+  uom                 String                @default("PCS")
+  minimum_stock_level Decimal               @default(0) @db.Decimal(14, 3)
+  reorder_level       Decimal               @default(0) @db.Decimal(14, 3)
+  unit_price          Decimal?              @default(0) @db.Decimal(14, 2)
+  status              String                @default("ACTIVE")
+  created_at          DateTime              @default(now())
+  updated_at          DateTime              @updatedAt
+  warehouse_stocks    WarehouseStock[]
+  inward_items        StockInwardItem[]
+  outward_items       StockOutwardItem[]
+  transfer_items      StockTransferItem[]
+  movements           StockMovement[]
+  adjustment_items    StockAdjustmentItem[]
+  goods_receipt_items GoodsReceiptItem[]
+
+  @@index([item_code])
+  @@index([category])
+  @@index([status])
+  @@map("inventory_items")
+}
+
+model WarehouseStock {
+  id                  String        @id @default(uuid())
+  warehouse_id        String
+  item_id             String
+  total_quantity      Decimal       @default(0) @db.Decimal(14, 3)
+  reserved_quantity   Decimal       @default(0) @db.Decimal(14, 3)
+  available_quantity  Decimal       @default(0) @db.Decimal(14, 3)
+  in_transit_quantity Decimal       @default(0) @db.Decimal(14, 3)
+  damaged_quantity    Decimal       @default(0) @db.Decimal(14, 3)
+  status              String        @default("IN_STOCK")
+  created_at          DateTime      @default(now())
+  updated_at          DateTime      @updatedAt
+  warehouse           Warehouse     @relation(fields: [warehouse_id], references: [id], onDelete: Cascade)
+  item                InventoryItem @relation(fields: [item_id], references: [id], onDelete: Cascade)
+
+  @@unique([warehouse_id, item_id])
+  @@index([warehouse_id])
+  @@index([item_id])
+  @@index([status])
+  @@map("warehouse_stocks")
+}
+
+model StockInward {
+  id                    String            @id @default(uuid())
+  inward_number         String            @unique
+  warehouse_id          String
+  vendor_id             String?
+  purchase_order_id     String?
+  goods_receipt_note_id String?
+  received_date         DateTime          @default(now())
+  status                String            @default("CONFIRMED")
+  received_condition    String            @default("GOOD")
+  remarks               String?
+  document_url          String?
+  created_by_id         String?
+  verified_by_id        String?
+  created_at            DateTime          @default(now())
+  updated_at            DateTime          @updatedAt
+  warehouse             Warehouse         @relation(fields: [warehouse_id], references: [id])
+  vendor                Vendor?           @relation(fields: [vendor_id], references: [id])
+  purchase_order        PurchaseOrder?    @relation(fields: [purchase_order_id], references: [id])
+  grn                   GoodsReceiptNote? @relation(fields: [goods_receipt_note_id], references: [id])
+  created_by            User?             @relation("StockInwardCreatedBy", fields: [created_by_id], references: [id])
+  items                 StockInwardItem[]
+
+  @@index([warehouse_id])
+  @@index([purchase_order_id])
+  @@index([goods_receipt_note_id])
+  @@index([received_date])
+  @@map("stock_inwards")
+}
+
+model StockInwardItem {
+  id              String        @id @default(uuid())
+  stock_inward_id String
+  item_id         String
+  quantity        Decimal       @db.Decimal(14, 3)
+  unit_price      Decimal?      @db.Decimal(14, 2)
+  batch_number    String?
+  expiry_date     DateTime?
+  remarks         String?
+  stock_inward    StockInward   @relation(fields: [stock_inward_id], references: [id], onDelete: Cascade)
+  item            InventoryItem @relation(fields: [item_id], references: [id])
+
+  @@index([stock_inward_id])
+  @@index([item_id])
+  @@map("stock_inward_items")
+}
+
+model StockOutward {
+  id                   String             @id @default(uuid())
+  outward_number       String             @unique
+  warehouse_id         String
+  issue_date           DateTime           @default(now())
+  receiving_department String?
+  receiving_person     String?
+  purpose              String             @default("INTERNAL_USE")
+  status               String             @default("COMPLETED")
+  remarks              String?
+  created_by_id        String?
+  created_at           DateTime           @default(now())
+  updated_at           DateTime           @updatedAt
+  warehouse            Warehouse          @relation(fields: [warehouse_id], references: [id])
+  created_by           User?              @relation("StockOutwardCreatedBy", fields: [created_by_id], references: [id])
+  items                StockOutwardItem[]
+
+  @@index([warehouse_id])
+  @@index([issue_date])
+  @@map("stock_outwards")
+}
+
+model StockOutwardItem {
+  id               String        @id @default(uuid())
+  stock_outward_id String
+  item_id          String
+  quantity         Decimal       @db.Decimal(14, 3)
+  remarks          String?
+  stock_outward    StockOutward  @relation(fields: [stock_outward_id], references: [id], onDelete: Cascade)
+  item             InventoryItem @relation(fields: [item_id], references: [id])
+
+  @@index([stock_outward_id])
+  @@index([item_id])
+  @@map("stock_outward_items")
+}
+
+model StockTransfer {
+  id                       String                 @id @default(uuid())
+  transfer_number          String                 @unique
+  source_warehouse_id      String
+  destination_warehouse_id String
+  request_date             DateTime               @default(now())
+  required_date            DateTime?
+  status                   String                 @default("DRAFT")
+  reason                   String?
+  remarks                  String?
+  rejection_reason         String?
+  cancellation_reason      String?
+  supporting_document_url  String?
+  created_by_id            String?
+  approved_by_id           String?
+  dispatched_by_id         String?
+  dispatched_at            DateTime?
+  received_by_id           String?
+  received_at              DateTime?
+  created_at               DateTime               @default(now())
+  updated_at               DateTime               @updatedAt
+  source_warehouse         Warehouse              @relation("SourceWarehouse", fields: [source_warehouse_id], references: [id])
+  destination_warehouse    Warehouse              @relation("DestinationWarehouse", fields: [destination_warehouse_id], references: [id])
+  created_by               User?                  @relation("TransferCreatedBy", fields: [created_by_id], references: [id])
+  approved_by              User?                  @relation("TransferApprovedBy", fields: [approved_by_id], references: [id])
+  items                    StockTransferItem[]
+  history                  StockTransferHistory[]
+
+  @@index([source_warehouse_id])
+  @@index([destination_warehouse_id])
+  @@index([status])
+  @@index([request_date])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id                  String        @id @default(uuid())
+  stock_transfer_id   String
+  item_id             String
+  requested_quantity  Decimal       @db.Decimal(14, 3)
+  approved_quantity   Decimal       @default(0) @db.Decimal(14, 3)
+  dispatched_quantity Decimal       @default(0) @db.Decimal(14, 3)
+  received_quantity   Decimal       @default(0) @db.Decimal(14, 3)
+  remarks             String?
+  stock_transfer      StockTransfer @relation(fields: [stock_transfer_id], references: [id], onDelete: Cascade)
+  item                InventoryItem @relation(fields: [item_id], references: [id])
+
+  @@index([stock_transfer_id])
+  @@index([item_id])
+  @@map("stock_transfer_items")
+}
+
+model StockTransferHistory {
+  id                String        @id @default(uuid())
+  stock_transfer_id String
+  action            String
+  from_status       String?
+  to_status         String
+  performed_by_id   String?
+  remarks           String?
+  created_at        DateTime      @default(now())
+  stock_transfer    StockTransfer @relation(fields: [stock_transfer_id], references: [id], onDelete: Cascade)
+  performed_by      User?         @relation("TransferHistoryPerformedBy", fields: [performed_by_id], references: [id])
+
+  @@index([stock_transfer_id])
+  @@index([created_at])
+  @@map("stock_transfer_history")
+}
+
+model StockAdjustment {
+  id                String                @id @default(uuid())
+  adjustment_number String                @unique
+  warehouse_id      String
+  adjustment_date   DateTime              @default(now())
+  reason            String
+  status            String                @default("PENDING_APPROVAL")
+  remarks           String?
+  rejection_reason  String?
+  requested_by_id   String?
+  approved_by_id    String?
+  approved_at       DateTime?
+  created_at        DateTime              @default(now())
+  updated_at        DateTime              @updatedAt
+  warehouse         Warehouse             @relation(fields: [warehouse_id], references: [id])
+  requested_by      User?                 @relation("AdjustmentRequestedBy", fields: [requested_by_id], references: [id])
+  approved_by       User?                 @relation("AdjustmentApprovedBy", fields: [approved_by_id], references: [id])
+  items             StockAdjustmentItem[]
+
+  @@index([warehouse_id])
+  @@index([status])
+  @@index([adjustment_date])
+  @@map("stock_adjustments")
+}
+
+model StockAdjustmentItem {
+  id                  String          @id @default(uuid())
+  stock_adjustment_id String
+  item_id             String
+  previous_quantity   Decimal         @db.Decimal(14, 3)
+  adjustment_quantity Decimal         @db.Decimal(14, 3)
+  new_quantity        Decimal         @db.Decimal(14, 3)
+  remarks             String?
+  stock_adjustment    StockAdjustment @relation(fields: [stock_adjustment_id], references: [id], onDelete: Cascade)
+  item                InventoryItem   @relation(fields: [item_id], references: [id])
+
+  @@index([stock_adjustment_id])
+  @@index([item_id])
+  @@map("stock_adjustment_items")
+}
+
+model StockMovement {
+  id               String        @id @default(uuid())
+  movement_number  String        @unique
+  item_id          String
+  warehouse_id     String
+  movement_type    String
+  opening_stock    Decimal       @db.Decimal(14, 3)
+  quantity_in      Decimal       @default(0) @db.Decimal(14, 3)
+  quantity_out     Decimal       @default(0) @db.Decimal(14, 3)
+  closing_stock    Decimal       @db.Decimal(14, 3)
+  reference_type   String?
+  reference_id     String?
+  reference_number String?
+  performed_by_id  String?
+  transaction_date DateTime      @default(now())
+  remarks          String?
+  created_at       DateTime      @default(now())
+  item             InventoryItem @relation(fields: [item_id], references: [id])
+  warehouse        Warehouse     @relation(fields: [warehouse_id], references: [id])
+  performed_by     User?         @relation("StockMovementPerformedBy", fields: [performed_by_id], references: [id])
+
+  @@index([item_id])
+  @@index([warehouse_id])
+  @@index([movement_type])
+  @@index([transaction_date])
+  @@map("stock_movements")
+}
+
+model QuotationComparison {
+  id                       String            @id @default(uuid())
+  comparison_number        String            @unique
+  product_request_id       String
+  department               String
+  requester_name           String?
+  currency                 String            @default("INR")
+  status                   String            @default("DRAFT")
+  recommended_vendor_id    String?
+  recommended_quotation_id String?
+  recommended_amount       Decimal?          @db.Decimal(14, 2)
+  selection_reason         String?
+  comparison_remarks       String?
+  supporting_documents     Json?
+  recommended_by_id        String?
+  recommended_at           DateTime?
+  required_approval_role   String?
+  assigned_approver_id     String?
+  submitted_by_id          String?
+  submitted_at             DateTime?
+  reviewed_by_id           String?
+  reviewed_at              DateTime?
+  approved_by_id           String?
+  approved_at              DateTime?
+  rejected_by_id           String?
+  rejected_at              DateTime?
+  approval_remarks         String?
+  rejection_reason         String?
+  return_reason            String?
+  generated_po_id          String?
+  po_generated_at          DateTime?
+  created_by_id            String?
+  deleted_at               DateTime?
+  created_at               DateTime          @default(now())
+  updated_at               DateTime          @updatedAt
+  product_request          ProductRequest    @relation(fields: [product_request_id], references: [id])
+  recommended_vendor       Vendor?           @relation("ComparisonRecommendedVendor", fields: [recommended_vendor_id], references: [id])
+  created_by               User?             @relation("ComparisonCreatedBy", fields: [created_by_id], references: [id])
+  recommended_by           User?             @relation("ComparisonRecommendedBy", fields: [recommended_by_id], references: [id])
+  submitted_by             User?             @relation("ComparisonSubmittedBy", fields: [submitted_by_id], references: [id])
+  assigned_approver        User?             @relation("ComparisonAssignedApprover", fields: [assigned_approver_id], references: [id])
+  reviewed_by              User?             @relation("ComparisonReviewedBy", fields: [reviewed_by_id], references: [id])
+  approved_by              User?             @relation("ComparisonApprovedBy", fields: [approved_by_id], references: [id])
+  rejected_by              User?             @relation("ComparisonRejectedBy", fields: [rejected_by_id], references: [id])
+  quotations               VendorQuotation[]
+  purchase_orders          PurchaseOrder[]   @relation("PurchaseOrderComparison")
+
+  @@index([product_request_id])
+  @@index([status])
+  @@index([department])
+  @@index([assigned_approver_id])
+  @@index([created_by_id])
+  @@map("quotation_comparisons")
+}
+
+model VendorQuotation {
+  id                String              @id @default(uuid())
+  comparison_id     String
+  vendor_id         String
+  quotation_number  String
+  quotation_date    DateTime
+  valid_until       DateTime
+  payment_terms     String
+  delivery_timeline String
+  delivery_days     Int?
+  warranty          String?
+  warranty_months   Int?
+  remarks           String?
+  currency          String              @default("INR")
+  subtotal          Decimal             @default(0) @db.Decimal(14, 2)
+  discount_total    Decimal             @default(0) @db.Decimal(14, 2)
+  taxable_total     Decimal             @default(0) @db.Decimal(14, 2)
+  gst_total         Decimal             @default(0) @db.Decimal(14, 2)
+  delivery_charges  Decimal             @default(0) @db.Decimal(14, 2)
+  other_charges     Decimal             @default(0) @db.Decimal(14, 2)
+  grand_total       Decimal             @default(0) @db.Decimal(14, 2)
+  pdf_file_name     String?
+  pdf_original_name String?
+  pdf_file_path     String?
+  pdf_mime_type     String?
+  pdf_file_size     Int?
+  pdf_uploaded_at   DateTime?
+  created_at        DateTime            @default(now())
+  updated_at        DateTime            @updatedAt
+  comparison        QuotationComparison @relation(fields: [comparison_id], references: [id], onDelete: Cascade)
+  vendor            Vendor              @relation(fields: [vendor_id], references: [id])
+  items             QuotationLineItem[]
+  purchase_orders   PurchaseOrder[]
+
+  @@unique([comparison_id, vendor_id])
+  @@index([comparison_id])
+  @@index([vendor_id])
+  @@index([quotation_number])
+  @@map("vendor_quotations")
+}
+
+model QuotationLineItem {
+  id               String          @id @default(uuid())
+  quotation_id     String
+  line_number      Int             @default(1)
+  item_name        String
+  description      String?
+  specifications   String?
+  unit             String?
+  quantity         Decimal         @db.Decimal(14, 3)
+  unit_price       Decimal         @db.Decimal(14, 2)
+  discount         Decimal         @default(0) @db.Decimal(14, 2)
+  taxable_amount   Decimal         @db.Decimal(14, 2)
+  gst_rate         Decimal         @default(0) @db.Decimal(6, 2)
+  gst_amount       Decimal         @db.Decimal(14, 2)
+  delivery_charges Decimal         @default(0) @db.Decimal(14, 2)
+  other_charges    Decimal         @default(0) @db.Decimal(14, 2)
+  final_amount     Decimal         @db.Decimal(14, 2)
+  is_missing       Boolean         @default(false)
+  spec_difference  String?
+  is_incomplete    Boolean         @default(false)
+  created_at       DateTime        @default(now())
+  updated_at       DateTime        @updatedAt
+  quotation        VendorQuotation @relation(fields: [quotation_id], references: [id], onDelete: Cascade)
+
+  @@index([quotation_id])
+  @@map("quotation_line_items")
 }

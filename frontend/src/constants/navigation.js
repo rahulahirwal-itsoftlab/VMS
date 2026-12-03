@@ -1,4 +1,5 @@
 import {
+  Warehouse,
   LayoutDashboard,
   ShoppingCart,
   Receipt,
@@ -74,7 +75,6 @@ export const navigation = [
         path: "/three-way-matching",
         permission: PERMISSIONS.VIEW_THREE_WAY_MATCHING,
         allowedRoles: [ROLES.CASE_MANAGER, ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN],
-        excludedRoles: [ROLES.FINANCE_HEAD],
       },
 
       {
@@ -104,6 +104,67 @@ export const navigation = [
   },
 
   {
+
+    section: "WAREHOUSE",
+
+    items: [
+
+      {
+
+        title: "Warehouse",
+
+        icon: Warehouse,
+
+        path: "/warehouse",
+
+        activePaths: [
+
+          "/warehouse",
+
+          "/warehouse/warehouses",
+
+          "/warehouse/items",
+
+          "/warehouse/stock",
+
+          "/warehouse/inward",
+
+          "/warehouse/outward",
+
+          "/warehouse/transfers",
+
+          "/warehouse/adjustments",
+
+          "/warehouse/movements",
+
+          "/warehouse/reports",
+
+        ],
+
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
+
+        allowedRoles: [
+
+          ROLES.SUPER_ADMIN,
+
+          ROLES.MANAGER,
+
+          ROLES.TEAM_LEAD,
+
+          ROLES.CASE_MANAGER,
+
+          ROLES.FINANCE_HEAD,
+
+        ],
+
+      },
+
+    ],
+
+  },
+
+  {
+
     // section: "SUPER ADMIN",
     items: [
       {

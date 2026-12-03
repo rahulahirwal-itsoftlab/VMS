@@ -11,6 +11,126 @@ import FilterSelect from "../../components/common/FilterSelect";
 import DateInput from "../../components/common/DateInput";
 
 
+const AUDIT_ROLE_LABELS = {
+  SUPER_ADMIN: "Admin",
+  ADMIN: "Admin",
+  CASE_MANAGER: "Case Manager",
+  TEAM_LEAD: "Team Lead",
+  L1: "Team Lead",
+  FINANCE_HEAD: "Finance",
+  FINANCE: "Finance",
+  L3: "Finance",
+  MANAGER: "Manager",
+  L2: "Manager",
+};
+
+const formatAuditUserRole = (role) => {
+  if (!role || typeof role !== "string" || !role.trim()) return "N/A";
+  const normalized = role.trim().toUpperCase();
+  return AUDIT_ROLE_LABELS[normalized] || formatRoleLabel(normalized) || "N/A";
+};
+
+const parseUserAgentDetails = (userAgent) => {
+  if (!userAgent || typeof userAgent !== "string" || !userAgent.trim()) {
+    return { browser: "N/A", os: "N/A" };
+  }
+
+  const ua = userAgent.trim();
+
+  let browser = "N/A";
+  const edgeMatch = ua.match(/Edg(?:A|iOS)?\/(\d+(?:\.\d+)?)/i);
+  const operaMatch = ua.match(/(?:OPR|Opera)\/(\d+(?:\.\d+)?)/i);
+  const chromeMatch = ua.match(/(?:Chrome|CriOS)\/(\d+(?:\.\d+)?)/i);
+  const firefoxMatch = ua.match(/(?:Firefox|FxiOS)\/(\d+(?:\.\d+)?)/i);
+  const safariMatch = ua.match(/Version\/(\d+(?:\.\d+)?).*Safari/i);
+
+  if (edgeMatch) {
+    browser = `Microsoft Edge (${edgeMatch[1]})`;
+  } else if (operaMatch) {
+    browser = `Opera (${operaMatch[1]})`;
+  } else if (chromeMatch && !/Edg|OPR/i.test(ua)) {
+    browser = `Google Chrome (${chromeMatch[1]})`;
+  } else if (firefoxMatch) {
+    browser = `Mozilla Firefox (${firefoxMatch[1]})`;
+  } else if (safariMatch || (/Safari/i.test(ua) && !/Chrome|Chromium/i.test(ua))) {
+    browser = safariMatch ? `Safari (${safariMatch[1]})` : "Safari";
+  } else if (/curl|postman|insomnia|axios|node/i.test(ua)) {
+    const clientMatch = ua.match(/(curl|postmanruntime|insomnia|axios|node(?:-fetch)?)(?:\/([\d.]+))?/i);
+    browser = clientMatch
+      ? `${clientMatch[1]}${clientMatch[2] ? ` (${clientMatch[2]})` : ""}`
+      : "API Client";
+  }
+
+  let os = "N/A";
+  if (/Windows NT 10\.0/i.test(ua)) os = "Windows 10/11";
+  else if (/Windows NT 6\.3/i.test(ua)) os = "Windows 8.1";
+  else if (/Windows NT 6\.2/i.test(ua)) os = "Windows 8";
+  else if (/Windows NT 6\.1/i.test(ua)) os = "Windows 7";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/iPhone|iPad|iPod/i.test(ua)) {
+    const iosMatch = ua.match(/OS ([\d_]+)/i);
+    os = iosMatch ? `iOS ${iosMatch[1].replaceAll("_", ".")}` : "iOS";
+  } else if (/Mac OS X|Macintosh/i.test(ua)) {
+    const macMatch = ua.match(/Mac OS X ([\d_]+)/i);
+    os = macMatch ? `macOS ${macMatch[1].replaceAll("_", ".")}` : "macOS";
+  } else if (/Android/i.test(ua)) {
+    const androidMatch = ua.match(/Android ([\d.]+)/i);
+    os = androidMatch ? `Android ${androidMatch[1]}` : "Android";
+  } else if (/Linux/i.test(ua)) os = "Linux";
+
+  return { browser, os };
+};
+
+const ACTION_DESCRIPTION_TEMPLATES = {
+  login_success: (actor, entity) => `${actor} authenticated and logged into the VMS Portal (${entity}).`,
+  login_failed: (actor) => `Failed login attempt recorded for ${actor}.`,
+  logout: (actor) => `${actor} signed out of the VMS Portal.`,
+  user_created: (actor) => `New user account created by ${actor}.`,
+  user_updated: (actor) => `User account profile updated by ${actor}.`,
+  user_deleted: (actor) => `User account soft-deleted and deactivated by ${actor}.`,
+  user_restored: (actor) => `Soft-deleted user account restored by ${actor}.`,
+  status_updated: (actor) => `User account status updated by ${actor}.`,
+  password_reset: (actor) => `Account password reset performed by ${actor}.`,
+  vendor_created: (actor) => `Vendor record created by ${actor}.`,
+  vendor_approved: (actor) => `Vendor registration approved by ${actor}.`,
+  vendor_rejected: (actor) => `Vendor registration rejected by ${actor}.`,
+  po_created: (actor) => `Purchase order created by ${actor}.`,
+  po_updated: (actor) => `Purchase order updated by ${actor}.`,
+  invoice_created: (actor) => `Invoice created by ${actor}.`,
+  invoice_approved: (actor) => `Invoice approved at workflow stage by ${actor}.`,
+  invoice_rejected: (actor) => `Invoice rejected by ${actor}.`,
+  payment_processed: (actor) => `Payment transaction processed by ${actor}.`,
+};
+
+const getActivityDescription = (log, actorName) => {
+  if (!log) return "N/A";
+  const trimmedRemarks = typeof log.remarks === "string" ? log.remarks.trim() : "";
+  if (trimmedRemarks) {
+    return trimmedRemarks;
+  }
+
+  const normalizedAction = String(log.action || "").trim().toLowerCase();
+  const entityLabel = formatEnumLabel(log.entity_type || "record");
+  const safeActor = actorName && actorName !== "N/A" ? actorName : "System";
+
+  if (ACTION_DESCRIPTION_TEMPLATES[normalizedAction]) {
+    return ACTION_DESCRIPTION_TEMPLATES[normalizedAction](safeActor, entityLabel);
+  }
+
+  if (normalizedAction) {
+    const actionLabel = formatEnumLabel(normalizedAction);
+    const statusSuffix =
+      log.from_status && log.to_status
+        ? ` (Status changed from ${formatEnumLabel(log.from_status)} to ${formatEnumLabel(log.to_status)})`
+        : log.to_status
+          ? ` (Status: ${formatEnumLabel(log.to_status)})`
+          : "";
+    return `${actionLabel} performed on ${entityLabel} by ${safeActor}${statusSuffix}.`;
+  }
+
+  return "N/A";
+};
+
 const AuditLogsList = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -137,15 +257,31 @@ const AuditLogsList = () => {
   };
 
   // ── Open Detail Drawer ─────────────────────────────────────────────────────
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        closeDrawer();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [drawerOpen, closeDrawer]);
+
   const openDrawer = async (logId) => {
     try {
+      setSelectedLog(null);
       setDrawerLoading(true);
       setDrawerOpen(true);
       const log = await getAuditLogById(logId);
       setSelectedLog(log);
     } catch (err) {
       console.error(err);
-      toast.error("Failed to load audit entry details.");
+      toast.error("Failed to load audit log details.");
       setDrawerOpen(false);
     } finally {
       setDrawerLoading(false);
@@ -153,10 +289,15 @@ const AuditLogsList = () => {
   };
 
   const getActorName = (log) => {
-    if (!log.performed_by) return "System Override";
+    if (!log?.performed_by) return "N/A";
     const name = `${log.performed_by.first_name || ""} ${log.performed_by.last_name || ""}`.trim();
-    return name || log.performed_by.email;
+    return name || log.performed_by.email || "N/A";
   };
+
+  const selectedClientInfo = parseUserAgentDetails(selectedLog?.user_agent);
+  const selectedActorName = getActorName(selectedLog);
+  const selectedActorRole = formatAuditUserRole(selectedLog?.performed_by?.role);
+  const selectedActivityDescription = getActivityDescription(selectedLog, selectedActorName);
 
   return (
     <div className="space-y-6 relative select-none">
@@ -355,16 +496,18 @@ const AuditLogsList = () => {
                     </td>
                     <td className="px-5 py-4">
                       <p className="font-semibold text-slate-900">{getActorName(log)}</p>
-                      <p className="text-xs text-slate-500 font-medium">{formatRoleLabel(log.performed_by?.role) || "System"}</p>
+                      <p className="text-xs text-slate-500 font-medium">{formatAuditUserRole(log.performed_by?.role)}</p>
                     </td>
                     <td className="px-5 py-4 text-slate-500 text-xs max-w-xs truncate">
-                      {log.remarks}
+                      {getActivityDescription(log, getActorName(log))}
                     </td>
                     <td className="px-5 py-4 text-right">
                       <button
+                        type="button"
                         onClick={() => openDrawer(log.id)}
                         className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
-                        title="View Detailed Payload Difference"
+                        title="View Audit Log Details"
+                        aria-label="View Audit Log Details"
                       >
                         <Eye size={16} />
                       </button>
@@ -396,26 +539,30 @@ const AuditLogsList = () => {
         />
       )}
 
-      {/* ── Detail Drawer (Safe Details Difference view) ────────────────────── */}
+      {/* ── Detail Drawer (Audit Log Details) ───────────────────────────────── */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity" onClick={() => setDrawerOpen(false)} />
-          
-          <div className="absolute inset-y-0 right-0 max-w-full flex pl-10">
-            <div className="w-screen max-w-2xl bg-white shadow-xl flex flex-col">
-              
+        <div className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="audit-log-details-title">
+          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity" onClick={closeDrawer} />
+
+          <div className="absolute inset-y-0 right-0 max-w-full flex pl-6 sm:pl-10">
+            <div className="w-screen max-w-2xl bg-white dark:bg-slate-900 shadow-xl flex flex-col border-l border-slate-200 dark:border-slate-800">
               {/* Drawer Header */}
-              <div className="px-6 py-5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">Audit Entry Payload Difference</h2>
+              <div className="px-6 py-5 bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h2 id="audit-log-details-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Audit Log Details
+                  </h2>
                   {selectedLog && (
-                    <p className="text-xs text-slate-500 mt-1">UUID: {selectedLog.id}</p>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1 break-all">
+                      UUID: {selectedLog.id}
+                    </p>
                   )}
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+                  onClick={closeDrawer}
+                  aria-label="Close modal"
+                  className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 transition shrink-0"
                 >
                   <X size={20} />
                 </button>
@@ -425,47 +572,95 @@ const AuditLogsList = () => {
               <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
                 {drawerLoading ? (
                   <div className="flex h-64 items-center justify-center text-slate-400 animate-pulse font-medium">
-                    Retrieving detailed differences payload...
+                    Loading audit log details...
                   </div>
                 ) : selectedLog ? (
                   <div className="space-y-6">
-                    {/* Event metadata card */}
-                    <div className="rounded-xl border border-slate-100 bg-slate-50 p-4 space-y-3.5 text-sm text-slate-600">
-                      <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                        <span className="font-semibold">Action Trigger</span>
-                        <span className="font-mono text-slate-950 font-bold">{selectedLog.action}</span>
+                    {/* 1. Activity Information */}
+                    <section className="space-y-2.5">
+                      <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        Activity Information
+                      </h3>
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3.5 text-sm text-slate-600 dark:text-slate-300">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2.5">
+                          <span className="font-semibold">Action Trigger</span>
+                          <span className="font-mono text-slate-950 dark:text-slate-100 font-bold">
+                            {selectedLog.action ? formatEnumLabel(selectedLog.action) : "N/A"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2.5">
+                          <span className="font-semibold">Operator Actor</span>
+                          <span className="text-slate-950 dark:text-slate-100 font-bold">
+                            {selectedActorName}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2.5">
+                          <span className="font-semibold">User Role</span>
+                          <span className="inline-flex items-center rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                            {selectedActorRole}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">Timestamp</span>
+                          <span className="text-slate-950 dark:text-slate-100 font-mono text-xs">
+                            {selectedLog.created_at
+                              ? new Date(selectedLog.created_at).toLocaleString("en-IN")
+                              : "N/A"}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                        <span className="font-semibold">Operator Actor</span>
-                        <span className="text-slate-950 font-bold">{getActorName(selectedLog)}</span>
-                      </div>
-                      <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                        <span className="font-semibold">Client Connection</span>
-                        <span className="text-slate-950 font-mono text-xs">{selectedLog.ip_address || "Internal process"}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="font-semibold">Timestamp</span>
-                        <span className="text-slate-950 font-mono text-xs">{new Date(selectedLog.created_at).toLocaleString("en-IN")}</span>
-                      </div>
-                    </div>
+                    </section>
 
-                    {/* Remarks summary */}
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Remarks Summary</h4>
-                      <p className="text-sm bg-slate-50 p-3 rounded-xl border border-slate-200/60 text-slate-700 leading-relaxed font-semibold">
-                        {selectedLog.remarks}
-                      </p>
-                    </div>
-
-                    {/* Client Browser User Agent */}
-                    {selectedLog.user_agent && (
-                      <div className="space-y-2">
-                        <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Browser User Agent</h4>
-                        <p className="text-xs font-mono bg-slate-50 p-3 rounded-xl border border-slate-200/60 text-slate-600 wrap-break-word">
-                          {selectedLog.user_agent}
+                    {/* 2. Activity Description */}
+                    <section className="space-y-2.5">
+                      <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        Activity Description
+                      </h3>
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-2">
+                        <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed font-semibold">
+                          {selectedActivityDescription}
                         </p>
+                        {(selectedLog.from_status || selectedLog.to_status) && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Status Transition:{" "}
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {selectedLog.from_status ? formatEnumLabel(selectedLog.from_status) : "N/A"}
+                            </span>
+                            {" → "}
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {selectedLog.to_status ? formatEnumLabel(selectedLog.to_status) : "N/A"}
+                            </span>
+                          </p>
+                        )}
                       </div>
-                    )}
+                    </section>
+
+                    {/* 3. Client Information */}
+                    <section className="space-y-2.5">
+                      <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        Client Information
+                      </h3>
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3.5 text-sm text-slate-600 dark:text-slate-300">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2.5">
+                          <span className="font-semibold">IP Address</span>
+                          <span className="text-slate-950 dark:text-slate-100 font-mono text-xs">
+                            {selectedLog.ip_address || "N/A"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2.5">
+                          <span className="font-semibold">Browser</span>
+                          <span className="text-slate-950 dark:text-slate-100 font-medium text-xs">
+                            {selectedClientInfo.browser}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">Operating System</span>
+                          <span className="text-slate-950 dark:text-slate-100 font-medium text-xs">
+                            {selectedClientInfo.os}
+                          </span>
+                        </div>
+                      </div>
+                    </section>
                   </div>
                 ) : null}
               </div>

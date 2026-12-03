@@ -126,8 +126,9 @@ class UserRepository {
   }
 
   async findAll({ search, role, status, branch, region, designation, page = 1, limit = 10, sortField = 'created_at', sortOrder = 'desc' }) {
-    const take = parseInt(limit) || 10;
-    const skip = (parseInt(page) - 1) * take;
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const take = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 10));
+    const skip = (safePage - 1) * take;
 
     const where = this.buildListWhere({ search, role, status, branch, region, designation });
 
@@ -136,6 +137,7 @@ class UserRepository {
     const sortColumn = allowedSortColumns.includes(sortField) ? sortField : 'created_at';
     const direction = sortOrder === 'asc' ? 'asc' : 'desc';
 
+<<<<<<< HEAD
     const [users, total, summary] = await Promise.all([
       prisma.user.findMany({
         where,
@@ -179,13 +181,54 @@ class UserRepository {
       prisma.user.count({ where }),
       this.getAccountStatusSummary({ search, role, branch, region, designation }),
     ]);
+=======
+    const [users, total, summary] = await withDatabaseRetry(
+      'UserRepository.findAll',
+      () => Promise.all([
+        prisma.user.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { [sortColumn]: direction },
+          select: {
+            [UserEntity.columns.ID]: true,
+            [UserEntity.columns.EMPLOYEE_ID]: true,
+            [UserEntity.columns.EMAIL]: true,
+            [UserEntity.columns.FIRST_NAME]: true,
+            [UserEntity.columns.LAST_NAME]: true,
+            [UserEntity.columns.PHONE]: true,
+            [UserEntity.columns.ALTERNATE_PHONE]: true,
+            [UserEntity.columns.DESIGNATION]: true,
+            [UserEntity.columns.BRANCH]: true,
+            [UserEntity.columns.REGION]: true,
+            [UserEntity.columns.ROLE]: true,
+            [UserEntity.columns.STATUS]: true,
+            [UserEntity.columns.STATUS_CHANGED_AT]: true,
+            [UserEntity.columns.STATUS_CHANGED_BY]: true,
+            [UserEntity.columns.UPDATED_BY]: true,
+            [UserEntity.columns.UPDATED_AT]: true,
+            [UserEntity.columns.LAST_LOGIN_AT]: true,
+            [UserEntity.columns.MUST_CHANGE_PASSWORD]: true,
+            [UserEntity.columns.TEMPORARY_PASSWORD_EXPIRES_AT]: true,
+            [UserEntity.columns.PASSWORD_CHANGED_AT]: true,
+            [UserEntity.columns.CREDENTIALS_EMAIL_STATUS]: true,
+            [UserEntity.columns.CREDENTIALS_EMAIL_SENT_AT]: true,
+            [UserEntity.columns.CREATED_AT]: true,
+          },
+        }),
+        prisma.user.count({ where }),
+        this.getAccountStatusSummary({ search, role, branch, region, designation }),
+      ]),
+      { attempts: 3, baseDelayMs: 300, maxDelayMs: 1500 },
+    );
+>>>>>>> 541c8ed96bc09d1383963829667aa78aa3fd1add
 
     const totalPages = Math.ceil(total / take);
 
     return {
       users,
       pagination: {
-        page: parseInt(page),
+        page: safePage,
         pageSize: take,
         totalRecords: total,
         totalPages: totalPages || 1,

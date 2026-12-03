@@ -416,7 +416,7 @@ const FinanceDashboard = () => {
 
         <ChartCard
           title="Managed Employee Status"
-          subtitle="Excludes Super Admin and Finance Head users."
+          subtitle="Excludes Admin and Finance Head users."
           hasData={employeeDistribution.length > 0}
         >
           <CleanPieChart data={employeeDistribution} />

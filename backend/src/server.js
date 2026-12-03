@@ -26,6 +26,14 @@ const STARTUP_DATABASE_ERROR_CATEGORIES = new Set([
 const describeStartupError = (error) => {
   const category = classifyDatabaseError(error);
 
+  if (category === 'DATABASE_QUOTA_EXCEEDED') {
+    return {
+      category,
+      label: 'Database account quota exceeded',
+      detail: 'The Neon account or project has exceeded its database quota. Upgrade the Neon plan or provide a new database connection, then retry.',
+    };
+  }
+
   if (category === 'DATABASE_URL_MISSING' || category === 'DATABASE_URL_INVALID') {
     return {
       category,

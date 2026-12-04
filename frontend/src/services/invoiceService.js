@@ -447,9 +447,9 @@ const mapApprovedVendorForInvoice = (vendor) => {
     branch: vendor.bank_branch || vendor.branch || vendor.vendorBankBranch || null,
     currency: vendor.currency || null,
     paymentTerms: vendor.payment_terms || vendor.paymentTerms || null,
-    vendorStatus: vendor.vendorStatus || vendor.status || vendor.rawStatus || "ACTIVE",
-    status: vendor.status || vendor.vendorStatus || vendor.rawStatus || "ACTIVE",
-    approvalStatus: vendor.approval_status || vendor.approvalStatus || "APPROVED",
+    vendorStatus: vendor.vendorStatus || vendor.status || vendor.rawStatus || null,
+    status: vendor.status || vendor.vendorStatus || vendor.rawStatus || null,
+    approvalStatus: vendor.approval_status || vendor.approvalStatus || null,
   };
 };
 

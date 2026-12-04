@@ -82,6 +82,34 @@ class ProductRequestController {
       data: productRequest,
     });
   });
+
+  hold = asyncHandler(async (req, res) => {
+    const productRequest = await productRequestService.holdProductRequest(
+      req.params.id,
+      req.body.reason,
+      req.user,
+      req,
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Product request placed on hold.',
+      data: productRequest,
+    });
+  });
+
+  block = asyncHandler(async (req, res) => {
+    const productRequest = await productRequestService.blockProductRequest(
+      req.params.id,
+      req.body.reason,
+      req.user,
+      req,
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Product request blocked.',
+      data: productRequest,
+    });
+  });
 }
 
 export default new ProductRequestController();

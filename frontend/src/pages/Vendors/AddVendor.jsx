@@ -647,11 +647,12 @@ const AddVendor = () => {
             <option>EUR</option>
           </select>
 
-          <select className={input} name="status" value={formData.status} onChange={handleChange} disabled={!isEditMode}>
+          <select className={input} name="status" value={formData.status} onChange={handleChange} disabled>
             <option value="pending">Pending</option>
+            <option value="active">Approved</option>
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
-            <option value="blocked">Blocked</option>
+            <option value="blocked">On Hold / Blocked</option>
           </select>
 
         </div>

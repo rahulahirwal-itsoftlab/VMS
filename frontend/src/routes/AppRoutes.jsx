@@ -180,6 +180,7 @@ const AppRoutes = () => {
 
         {/* Product Requests */}
         <Route path="/product-requests" element={renderLazyRoute(ProductRequestsList, "Loading product requests...")} />
+        <Route path="/product-requests/:id" element={renderLazyRoute(ProductRequestsList, "Loading product requests...")} />
 
         {/* Compare Quotations */}
         <Route path="/compare-quotations" element={renderLazyRoute(CompareQuotationsList, "Loading quotation comparisons...")} />

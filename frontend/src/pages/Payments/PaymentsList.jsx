@@ -556,7 +556,7 @@ const PaymentsList = () => {
             onIconClick={canCreatePayment ? () => navigate("/payments/new") : undefined}
             iconAriaLabel="Create payment request"
             action={
-              canCreatePayment && (
+              !isHistoryPage && user?.role === ROLES.CASE_MANAGER && (
                 <Link
                   to="/payments/new"
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition hover:bg-blue-700"

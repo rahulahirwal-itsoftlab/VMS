@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   Check,
@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   X,
   Search,
   Building2,
@@ -30,11 +31,14 @@ import { getErrorMessage, notify } from "../../utils/feedback";
 import {
   approveVendor,
   blockVendor,
+  getVendorBadgeStatus,
   getVendors,
   getVendorById,
   holdVendor,
   rejectVendor,
   returnVendorToPending,
+  unblockVendor,
+  VENDOR_CHANGED_EVENT,
 } from "../../services/vendorService";
 import { emitNotificationsChanged } from "../../services/notificationService";
 
@@ -58,6 +62,9 @@ const initialReviewForm = {
   remarks: "",
 };
 
+const decisionTextareaClass =
+  "mt-2 block h-28 w-full min-w-0 max-w-full box-border resize-none overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-normal normal-case tracking-normal leading-relaxed text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500";
+
 const actionRequiresReason = (type) =>
   ["reject", "hold", "block", "pending"].includes(type);
 
@@ -75,6 +82,8 @@ const canShowReviewActions = (vendor) => vendor.status === "pending";
 const canShowApproveAction = (vendor) => canShowReviewActions(vendor);
 const canShowReturnPending = (vendor) =>
   ["blocked", "rejected"].includes(vendor.status);
+const canShowUnblockAction = (vendor) =>
+  vendor.status === "blocked" && vendor.lastReviewAction === "block";
 const canShowBlockAction = (vendor) =>
   ["pending", "active", "approved"].includes(vendor.status);
 const getReadinessReasons = (readiness = {}) => {
@@ -204,7 +213,18 @@ const VendorReviewDrawer = ({
     ["Vendor Code", currentVendor.vendorCode],
     ["Legal / Display Name", currentVendor.companyName],
     ["Category", currentVendor.category],
-    ["Status", currentVendor.status],
+    [
+      "Status",
+      currentVendor.status === "blocked"
+        ? currentVendor.lastReviewAction === "block"
+          ? "Blocked"
+          : "On Hold"
+        : currentVendor.status === "active"
+          ? "Approved"
+          : currentVendor.status === "rejected"
+            ? "Rejected"
+            : "Pending Review",
+    ],
     ["Tax ID / GST", currentVendor.gst],
     ["Contact Person", currentVendor.contactPerson],
     ["Email", currentVendor.email],
@@ -317,6 +337,7 @@ const VendorReviewDrawer = ({
 
 const VendorList = () => {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const normalizedRole = (user?.role || "").toUpperCase();
   const isCaseManager = normalizedRole === ROLES.CASE_MANAGER;
   const isFinanceHead = user?.role === ROLES.FINANCE_HEAD;
@@ -336,7 +357,7 @@ const VendorList = () => {
   });
   const [filters, setFilters] = useState(() => ({
     search: "",
-    status: isCaseManager ? "All Status" : "",
+    status: isCaseManager ? "All Status" : (searchParams.get("status") || ""),
     page: 1,
     limit: 10,
     sortField: "created_at",
@@ -346,21 +367,26 @@ const VendorList = () => {
   const [error, setError] = useState("");
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
+  const loadSeqRef = useRef(0);
+  const drawerSeqRef = useRef(0);
+  const urlStatusParam = searchParams.get("status") || "";
 
   const handleViewVendorDetails = async (vendorId) => {
     if (!vendorId) return;
+    const requestId = ++drawerSeqRef.current;
     try {
       setDrawerLoading(true);
-      const cached = vendors.find((v) => v.id === vendorId);
-      if (cached) {
-        setSelectedVendor(cached);
-      }
       const fullVendor = await getVendorById(vendorId);
+      if (requestId !== drawerSeqRef.current) return;
       setSelectedVendor(fullVendor);
     } catch (err) {
-      notify.error(getErrorMessage(err, "Failed to load vendor details."));
+      if (requestId === drawerSeqRef.current) {
+        notify.error(getErrorMessage(err, "Failed to load vendor details."));
+      }
     } finally {
-      setDrawerLoading(false);
+      if (requestId === drawerSeqRef.current) {
+        setDrawerLoading(false);
+      }
     }
   };
   const [pendingAction, setPendingAction] = useState(null);
@@ -370,10 +396,15 @@ const VendorList = () => {
   useEffect(() => {
     if (isCaseManager) {
       setFilters((current) => ({ ...current, status: "All Status" }));
+      return;
     }
-  }, [isCaseManager]);
+    setFilters((current) =>
+      current.status === urlStatusParam ? current : { ...current, status: urlStatusParam, page: 1 },
+    );
+  }, [isCaseManager, urlStatusParam]);
 
   const loadVendors = useCallback(async () => {
+    const requestId = ++loadSeqRef.current;
     try {
       setLoading(true);
       setError("");
@@ -382,6 +413,7 @@ const VendorList = () => {
         delete queryFilters.status;
       }
       const result = await getVendors(queryFilters);
+      if (requestId !== loadSeqRef.current) return;
       setVendors(result.vendors);
       setSummary(result.summary);
       setPagination({
@@ -390,15 +422,39 @@ const VendorList = () => {
         total: result.total,
       });
     } catch (err) {
-      setError(getErrorMessage(err, "Vendor review data could not be loaded."));
+      if (requestId === loadSeqRef.current) {
+        setError(getErrorMessage(err, "Vendor review data could not be loaded."));
+      }
     } finally {
-      setLoading(false);
+      if (requestId === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [filters, isCaseManager]);
 
   useEffect(() => {
     loadVendors();
   }, [loadVendors]);
+
+  useEffect(() => {
+    const handleSync = () => {
+      loadVendors();
+      if (selectedVendor?.id) {
+        handleViewVendorDetails(selectedVendor.id);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") handleSync();
+    };
+    window.addEventListener(VENDOR_CHANGED_EVENT, handleSync);
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(VENDOR_CHANGED_EVENT, handleSync);
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [loadVendors, selectedVendor?.id]);
 
   const updateFilter = (key, value) => {
     setFilters((current) => ({ ...current, [key]: value, page: 1 }));
@@ -409,11 +465,11 @@ const VendorList = () => {
     setReviewForm(initialReviewForm);
   };
 
-  const closeAction = () => {
+  const closeAction = useCallback(() => {
     if (actionLoading) return;
     setPendingAction(null);
     setReviewForm(initialReviewForm);
-  };
+  }, [actionLoading]);
 
   const submitAction = async () => {
     if (!pendingAction) return;
@@ -424,6 +480,17 @@ const VendorList = () => {
     if (pendingAction.type === "hold" && !reviewForm.correctiveAction.trim()) {
       notify.error(
         "Corrective action is required before placing a vendor on hold.",
+      );
+      return;
+    }
+
+    if (
+      ["approve", "unblock"].includes(pendingAction.type) &&
+      pendingAction.vendor.approvalReadiness &&
+      !pendingAction.vendor.approvalReadiness.ready
+    ) {
+      notify.error(
+        getReadinessReasons(pendingAction.vendor.approvalReadiness).join(", "),
       );
       return;
     }
@@ -443,13 +510,20 @@ const VendorList = () => {
       } else if (pendingAction.type === "block") {
         await blockVendor(pendingAction.vendor.id, payload);
         notify.success("Vendor blocked successfully.");
+      } else if (pendingAction.type === "unblock") {
+        await unblockVendor(pendingAction.vendor.id, payload);
+        notify.success("Vendor unblocked and approved successfully.");
       } else if (pendingAction.type === "pending") {
         await returnVendorToPending(pendingAction.vendor.id, payload);
         notify.success("Vendor returned to pending review.");
       }
+      const actedVendorId = pendingAction.vendor.id;
       setPendingAction(null);
       setReviewForm(initialReviewForm);
       await loadVendors();
+      if (selectedVendor?.id === actedVendorId) {
+        await handleViewVendorDetails(actedVendorId);
+      }
       emitNotificationsChanged();
     } catch (err) {
       notify.error(getErrorMessage(err, "Vendor review action failed."));
@@ -464,6 +538,7 @@ const VendorList = () => {
       reject: "Reject Vendor",
       hold: "Place Vendor On Hold",
       block: "Block Vendor",
+      unblock: "Unblock Vendor",
       pending: "Return Vendor To Pending",
     }[pendingAction?.type] || "Vendor Review";
 
@@ -648,7 +723,7 @@ const VendorList = () => {
                     <td className="px-5 py-4 font-medium text-slate-600 dark:text-slate-300">
                       {vendor.category || "Not provided"}
                     </td>
-                    <td className="px-5 py-4"><StatusBadge status={vendor.status === "blocked" ? "on hold" : vendor.status} /></td>
+                    <td className="px-5 py-4"><StatusBadge status={getVendorBadgeStatus(vendor)} /></td>
                     <td className="px-5 py-4 text-xs font-medium text-slate-400">
                       {vendor.createdBy}
                     </td>
@@ -681,14 +756,14 @@ const VendorList = () => {
                           </Link>
                         )}
                         {canReviewVendors && canShowReviewActions(vendor) && (
-                          <div className="flex items-center gap-1.5 ml-1">
+                          <div className="flex flex-wrap items-center gap-1.5 ml-1">
                             {canShowApproveAction(vendor) && (
                               <button
                                 type="button"
                                 className={
                                   vendor.approvalReadiness?.ready
-                                    ? "rounded-xl bg-emerald-600 p-2 text-white hover:bg-emerald-700 transition"
-                                    : "rounded-xl border border-emerald-600/40 bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100 transition"
+                                    ? "inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition cursor-pointer"
+                                    : "inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-600/40 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
                                 }
                                 onClick={() => openAction("approve", vendor)}
                                 title={
@@ -698,45 +773,66 @@ const VendorList = () => {
                                 }
                                 aria-label="Approve"
                               >
-                                <Check size={16} />
+                                <Check size={14} />
+                                <span>Approve</span>
                               </button>
                             )}
                             <button
                               type="button"
-                              className="rounded-xl bg-red-600 p-2 text-white hover:bg-red-700 transition"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-2.5 text-xs font-semibold text-white hover:bg-red-700 transition cursor-pointer"
                               onClick={() => openAction("reject", vendor)}
                               title="Reject"
+                              aria-label="Reject"
                             >
-                              <X size={16} />
+                              <X size={14} />
+                              <span>Reject</span>
                             </button>
                             <button
                               type="button"
-                              className="rounded-xl bg-amber-600 p-2 text-white hover:bg-amber-700 transition"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-xs font-semibold text-white hover:bg-amber-700 transition cursor-pointer"
                               onClick={() => openAction("hold", vendor)}
                               title="Place on hold"
+                              aria-label="Hold"
                             >
-                              <AlertTriangle size={16} />
+                              <AlertTriangle size={14} />
+                              <span>Hold</span>
                             </button>
                           </div>
                         )}
                         {canReviewVendors && canShowBlockAction(vendor) && (
                           <button
                             type="button"
-                            className="rounded-xl bg-slate-800 p-2 text-white hover:bg-slate-700 transition"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-slate-800 px-2.5 text-xs font-semibold text-white hover:bg-slate-700 transition cursor-pointer"
                             onClick={() => openAction("block", vendor)}
                             title="Block vendor"
+                            aria-label="Block"
                           >
-                            <AlertTriangle size={16} />
+                            <ShieldCheck size={14} />
+                            <span>Block</span>
+                          </button>
+                        )}
+                        {canReviewVendors && canShowUnblockAction(vendor) && (
+                          <button
+                            type="button"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition cursor-pointer"
+                            onClick={() => openAction("unblock", vendor)}
+                            title="Unblock vendor"
+                            aria-label="Unblock"
+                          >
+                            <Check size={14} />
+                            <span>Unblock</span>
                           </button>
                         )}
                         {canReviewVendors && canShowReturnPending(vendor) && (
                           <button
                             type="button"
-                            className="rounded-xl bg-blue-600 p-2 text-white hover:bg-blue-700 transition"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-2.5 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
                             onClick={() => openAction("pending", vendor)}
-                            title="Return to pending"
+                            title={vendor.status === "blocked" && vendor.lastReviewAction !== "block" ? "Resume review" : "Return to pending"}
+                            aria-label="Return to pending"
                           >
-                            <RotateCcw size={16} />
+                            <RotateCcw size={14} />
+                            <span>Return to Pending</span>
                           </button>
                         )}
                       </div>
@@ -786,7 +882,13 @@ const VendorList = () => {
             ? `${pendingAction.vendor.companyName} (${pendingAction.vendor.vendorCode})`
             : ""
         }
-        confirmLabel={pendingAction?.type === "approve" ? "Approve" : "Confirm"}
+        confirmLabel={
+          pendingAction?.type === "approve"
+            ? "Approve"
+            : pendingAction?.type === "unblock"
+              ? "Unblock"
+              : "Confirm"
+        }
         variant={
           ["reject", "block"].includes(pendingAction?.type)
             ? "destructive"
@@ -801,15 +903,15 @@ const VendorList = () => {
             !reviewForm.reason.trim()) ||
             (pendingAction.type === "hold" &&
               !reviewForm.correctiveAction.trim()) ||
-            (pendingAction.type === "approve" &&
+            (["approve", "unblock"].includes(pendingAction.type) &&
               pendingAction.vendor.approvalReadiness &&
               !pendingAction.vendor.approvalReadiness.ready))
         }
         onCancel={closeAction}
         onConfirm={submitAction}
       >
-        <div className="space-y-4">
-          {pendingAction?.type === "approve" &&
+        <div className="space-y-4 min-w-0">
+          {["approve", "unblock"].includes(pendingAction?.type) &&
             pendingAction.vendor.approvalReadiness && (
               <div
                 className={`rounded-xl border p-3 text-sm ${pendingAction.vendor.approvalReadiness.ready ? "border-emerald-500/20 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400" : "border-amber-500/20 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400"}`}
@@ -843,10 +945,12 @@ const VendorList = () => {
             )}
 
           {actionRequiresReason(pendingAction?.type) && (
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+            <label className="block w-full min-w-0 text-xs font-bold uppercase tracking-wider text-slate-400">
               Reason *
               <textarea
-                className="mt-2 h-24 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                rows={4}
+                wrap="soft"
+                className={decisionTextareaClass}
                 value={reviewForm.reason}
                 onChange={(event) =>
                   setReviewForm((current) => ({
@@ -861,10 +965,12 @@ const VendorList = () => {
 
           {pendingAction?.type === "hold" && (
             <>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+              <label className="block w-full min-w-0 text-xs font-bold uppercase tracking-wider text-slate-400">
                 Corrective action *
                 <textarea
-                  className="mt-2 h-20 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                  rows={3}
+                  wrap="soft"
+                  className={decisionTextareaClass}
                   value={reviewForm.correctiveAction}
                   onChange={(event) =>
                     setReviewForm((current) => ({
@@ -875,7 +981,7 @@ const VendorList = () => {
                   placeholder="Describe what the vendor must correct"
                 />
               </label>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+              <label className="block w-full min-w-0 text-xs font-bold uppercase tracking-wider text-slate-400">
                 Follow-up date
                 <DateInput
                   value={reviewForm.followUpDate}
@@ -893,10 +999,10 @@ const VendorList = () => {
           )}
 
           {pendingAction?.type === "block" && (
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+            <label className="block w-full min-w-0 text-xs font-bold uppercase tracking-wider text-slate-400">
               Block category
               <input
-                className="mt-2 h-10 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                className="mt-2 block h-10 w-full min-w-0 max-w-full box-border rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm font-normal normal-case tracking-normal text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
                 value={reviewForm.blockCategory}
                 onChange={(event) =>
                   setReviewForm((current) => ({
@@ -909,10 +1015,12 @@ const VendorList = () => {
             </label>
           )}
 
-          <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+          <label className="block w-full min-w-0 text-xs font-bold uppercase tracking-wider text-slate-400">
             Comments
             <textarea
-              className="mt-2 h-24 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+              rows={4}
+              wrap="soft"
+              className={decisionTextareaClass}
               value={reviewForm.remarks}
               onChange={(event) =>
                 setReviewForm((current) => ({

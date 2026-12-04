@@ -1,5 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle, Clock, RefreshCw, Wallet, XCircle, Filter, Download } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ArrowRight, Eye, PackagePlus, RefreshCw } from "lucide-react";
+import StatusBadge from "../../common/StatusBadge";
+
+const formatPrMoney = (value, currency = "INR") =>
+  `${currency || "INR"} ${Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+const formatDate = (value) => {
+  if (!value) return "N/A";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "N/A"
+    : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+};
+
+const PRIORITY_STYLES = {
+  LOW: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+  MEDIUM: "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800",
+  HIGH: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
+  URGENT: "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
+};
 import { useAuth } from "../../../context/AuthContext";
 import { getMyDashboard } from "../../../services/dashboardService";
 import StatCard from "../StatCard";
@@ -16,6 +39,7 @@ const getGreeting = () => {
 
 const ManagerDashboard = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -59,6 +83,7 @@ const ManagerDashboard = () => {
   const approvals = data?.paymentApprovals || [];
   const history = data?.approvalHistory || [];
   const limits = data?.approvalLimits || {};
+  const pendingProductRequests = data?.pendingProductRequests || [];
 
   const totalAppr = Number(summary.pendingPaymentApprovals || 0) + Number(summary.approvedPayments || 0) + Number(summary.rejectedPayments || 0);
   const apprRate = totalAppr > 0 ? Math.round((Number(summary.approvedPayments || 0) / totalAppr) * 100) : 0;
@@ -90,7 +115,24 @@ const ManagerDashboard = () => {
       </div>
 
       {/* Top 3 Hero Cards (Pure DB Data) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 lg:gap-6">
+        <div
+          onClick={() => navigate("/product-requests?status=PENDING_MANAGER")}
+          className="cursor-pointer transition-transform hover:-translate-y-0.5"
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") navigate("/product-requests?status=PENDING_MANAGER");
+          }}
+        >
+          <StatCard
+            variant="hero"
+            title="Pending Product Request Approvals"
+            value={summary.pendingProductRequestApprovals || 0}
+            change="View Queue"
+            subtitle="Product requests routed to Manager awaiting review"
+          />
+        </div>
         <StatCard
           variant="hero"
           title="Pending Approvals"
@@ -116,6 +158,105 @@ const ManagerDashboard = () => {
           gaugeSubtext={`${summary.weeksRequests || 0} requests processed this week`}
         />
       </div>
+
+      {/* Product Request Approval Queue */}
+      <section className="rounded-[24px] border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
+              <PackagePlus size={18} className="text-[#0090B8]" />
+              Product Request Approval Queue
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Requests routed to Manager for approval (<code className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-[#0090B8]">PENDING_MANAGER</code>)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/product-requests?status=PENDING_MANAGER")}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-[#0090B8] hover:bg-sky-50 dark:hover:bg-slate-800 transition cursor-pointer"
+          >
+            Open Product Requests
+            <ArrowRight size={14} />
+          </button>
+        </div>
+
+        {pendingProductRequests.length === 0 ? (
+          <div className="flex min-h-36 items-center justify-center rounded-[20px] border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs font-medium text-slate-400">
+            No product requests pending your approval at this time.
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-[20px] border border-slate-100 dark:border-slate-800">
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="min-w-full text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800 text-left font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3.5">Request ID</th>
+                    <th className="px-4 py-3.5">Department</th>
+                    <th className="px-4 py-3.5">Product Name</th>
+                    <th className="px-4 py-3.5">Quantity</th>
+                    <th className="px-4 py-3.5 text-right">Estimated Amount</th>
+                    <th className="px-4 py-3.5 text-center">Priority</th>
+                    <th className="px-4 py-3.5">Required Date</th>
+                    <th className="px-4 py-3.5">Request Date</th>
+                    <th className="px-4 py-3.5 text-center">Status</th>
+                    <th className="px-4 py-3.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                  {pendingProductRequests.map((pr) => (
+                    <tr key={pr.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition">
+                      <td className="px-4 py-3.5 font-mono font-bold text-[#0090B8] whitespace-nowrap">
+                        {pr.requestNumber}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-700 dark:text-slate-300">
+                        {pr.department}
+                      </td>
+                      <td className="px-4 py-3.5 font-semibold text-slate-900 dark:text-slate-100">
+                        {pr.productName}
+                      </td>
+                      <td className="px-4 py-3.5 tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                        {pr.quantity} {pr.unit || ""}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-bold tabular-nums whitespace-nowrap text-slate-900 dark:text-slate-100">
+                        {formatPrMoney(pr.totalEstimatedAmount, pr.currency)}
+                      </td>
+                      <td className="px-4 py-3.5 text-center">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            PRIORITY_STYLES[pr.priority] || PRIORITY_STYLES.MEDIUM
+                          }`}
+                        >
+                          {pr.priority}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                        {formatDate(pr.requiredDate)}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                        {formatDate(pr.requestDate)}
+                      </td>
+                      <td className="px-4 py-3.5 text-center">
+                        <StatusBadge status={pr.status} />
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/product-requests?id=${pr.id}`)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye size={13} />
+                          View Details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Assigned Approvals Table */}
       <section className="rounded-[24px] border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">

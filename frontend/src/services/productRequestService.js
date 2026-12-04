@@ -6,6 +6,8 @@ export const PRODUCT_REQUEST_STATUS_OPTIONS = [
   { value: "PENDING_MANAGER", label: "Pending Manager" },
   { value: "PENDING_FINANCE_HEAD", label: "Pending Finance Head" },
   { value: "CLARIFICATION_REQUIRED", label: "Clarification Required" },
+  { value: "ON_HOLD", label: "On Hold" },
+  { value: "BLOCKED", label: "Blocked" },
   { value: "APPROVED", label: "Approved" },
   { value: "PARTIALLY_ORDERED", label: "Partially Ordered" },
   { value: "PO_CREATED", label: "PO Created" },
@@ -128,5 +130,15 @@ export const rejectProductRequest = async (id, rejectionReason) => {
 
 export const requestProductRequestClarification = async (id, remarks) => {
   const res = await api.post(`/v1/product-requests/${id}/clarify`, { remarks });
+  return res.data.data;
+};
+
+export const holdProductRequest = async (id, reason) => {
+  const res = await api.post(`/v1/product-requests/${id}/hold`, { reason });
+  return res.data.data;
+};
+
+export const blockProductRequest = async (id, reason) => {
+  const res = await api.post(`/v1/product-requests/${id}/block`, { reason });
   return res.data.data;
 };

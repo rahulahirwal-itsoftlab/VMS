@@ -10,6 +10,7 @@ import {
   Bell,
   FileBarChart2,
   History,
+  PackagePlus,
 } from "lucide-react";
 
 import LogoIcon from "../components/common/LogoIcon";
@@ -43,6 +44,14 @@ export const navigation = [
         activePaths: ["/vendors", "/finance-head/vendors"],
         permission: PERMISSIONS.VIEW_VENDORS,
         allowedRoles: [ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN, ROLES.FINANCE_HEAD],
+      },
+
+      {
+        title: "Product Requests",
+        icon: PackagePlus,
+        path: "/product-requests",
+        permission: PERMISSIONS.VIEW_PRODUCT_REQUESTS,
+        allowedRoles: [ROLES.MANAGER, ROLES.FINANCE_HEAD],
       },
 
       {

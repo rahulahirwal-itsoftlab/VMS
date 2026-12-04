@@ -300,6 +300,12 @@ const TEAM_LEAD_NAVIGATION = [
         activePaths: ["/approvals", "/payment-approvals"],
       },
       {
+        title: "Product Requests",
+        icon: PackagePlus,
+        path: "/product-requests",
+        activePaths: ["/product-requests"],
+      },
+      {
         title: "Notifications",
         icon: Bell,
         path: "/notifications",

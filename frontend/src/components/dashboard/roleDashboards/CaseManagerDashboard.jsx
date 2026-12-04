@@ -26,6 +26,7 @@ import {
 } from "recharts";
 
 import { useAuth } from "../../../context/AuthContext";
+import { VENDOR_CHANGED_EVENT } from "../../../services/vendorService";
 import {
   DATE_PRESETS,
   getMyDashboard,
@@ -475,6 +476,21 @@ const CaseManagerDashboard = () => {
 
   useEffect(() => {
     loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    const syncDashboard = () => loadDashboard({ refresh: true });
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncDashboard();
+    };
+    window.addEventListener(VENDOR_CHANGED_EVENT, syncDashboard);
+    window.addEventListener("focus", syncDashboard);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(VENDOR_CHANGED_EVENT, syncDashboard);
+      window.removeEventListener("focus", syncDashboard);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [loadDashboard]);
 
   const cards = data?.cards || {};

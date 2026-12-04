@@ -1,6 +1,14 @@
 import api from "../api/axios";
 import { formatRoleLabel } from "../utils/displayFormatters";
 
+export const VENDOR_CHANGED_EVENT = "vms:vendors-changed";
+
+export const emitVendorsChanged = () => {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(VENDOR_CHANGED_EVENT));
+  }
+};
+
 export const mapVendorDocument = (document) => ({
   id: document.id,
   vendorId: document.vendor_id,
@@ -21,11 +29,32 @@ const normalizeVendorStatus = (vendor) => {
   const status = String(vendor.status || "").toUpperCase();
   const approvalStatus = String(vendor.approval_status || "").toUpperCase();
 
-  if (status === "ACTIVE" && approvalStatus === "APPROVED") return "active";
-  if (status === "INACTIVE" && approvalStatus === "REJECTED") return "rejected";
-  if (status === "BLOCKED") return "blocked";
-  if (status === "PENDING") return "pending";
-  return String(vendor.status || "pending").toLowerCase();
+  if (approvalStatus === "REJECTED" || status === "INACTIVE" || status === "REJECTED") {
+    return "rejected";
+  }
+  if (status === "BLOCKED" || approvalStatus === "BLOCKED") {
+    return "blocked";
+  }
+  if (status === "ACTIVE" && approvalStatus === "APPROVED" && vendor.is_active !== false) {
+    return "active";
+  }
+  if (
+    status === "PENDING" ||
+    approvalStatus.startsWith("PENDING") ||
+    approvalStatus === "UNDER_REVIEW" ||
+    approvalStatus === "DRAFT"
+  ) {
+    return "pending";
+  }
+  return "pending";
+};
+
+export const getVendorBadgeStatus = (vendor = {}) => {
+  if (!vendor) return "pending";
+  if (vendor.status === "blocked") {
+    return vendor.lastReviewAction === "block" ? "pr_blocked" : "on_hold";
+  }
+  return vendor.status || "pending";
 };
 
 const mapVendor = (vendor) => {
@@ -51,6 +80,7 @@ const mapVendor = (vendor) => {
     vendorType: vendor.vendor_type || null,
     status: normalizeVendorStatus(vendor),
     rawStatus: vendor.status,
+    lastReviewAction: vendor.lastReviewAction || null,
     approvalStatus: vendor.approval_status,
     isActive: vendor.is_active,
     address: fullAddr,
@@ -172,6 +202,7 @@ export const createVendor = async (formData) => {
   };
 
   const res = await api.post("/v1/vendors", payload);
+  emitVendorsChanged();
   return mapVendor(res.data.data);
 };
 
@@ -205,10 +236,10 @@ export const updateVendor = async (id, formData) => {
     ifscCode: formData.ifscCode,
     bankBranch: formData.bankBranch,
     paymentTerms: formData.paymentTerms,
-    status: formData.status,
   };
 
   const res = await api.put(`/v1/vendors/${id}`, payload);
+  emitVendorsChanged();
   return mapVendor(res.data.data);
 };
 
@@ -224,32 +255,39 @@ const buildActionPayload = (payload = {}) => {
 
 export const approveVendor = async (id, payload = {}) => {
   const res = await api.patch(`/v1/vendors/${id}/approve`, buildActionPayload(payload));
+  emitVendorsChanged();
   return res.data.data;
 };
 
 export const rejectVendor = async (id, payload = {}) => {
   const res = await api.patch(`/v1/vendors/${id}/reject`, buildActionPayload(payload));
+  emitVendorsChanged();
   return res.data.data;
 };
 
 export const blockVendor = async (id, payload = {}) => {
   const res = await api.patch(`/v1/vendors/${id}/block`, { ...buildActionPayload(payload), action: "block" });
+  emitVendorsChanged();
   return res.data.data;
 };
 
 export const holdVendor = async (id, payload = {}) => {
   const body = typeof payload === "string" ? { reason: payload } : payload;
   const res = await api.patch(`/v1/vendors/${id}/hold`, { ...body, action: "hold" });
+  emitVendorsChanged();
   return res.data.data;
 };
 
-export const unblockVendor = async (id, remarks = "") => {
-  const res = await api.patch(`/v1/vendors/${id}/unblock`, { remarks });
+export const unblockVendor = async (id, payload = "") => {
+  const body = typeof payload === "string" ? { remarks: payload } : buildActionPayload(payload);
+  const res = await api.patch(`/v1/vendors/${id}/unblock`, body);
+  emitVendorsChanged();
   return res.data.data;
 };
 
 export const returnVendorToPending = async (id, payload = {}) => {
   const res = await api.patch(`/v1/vendors/${id}/pending`, buildActionPayload(payload));
+  emitVendorsChanged();
   return res.data.data;
 };
 

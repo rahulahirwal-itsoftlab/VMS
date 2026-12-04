@@ -104,3 +104,25 @@ export const clarifyProductRequestSchema = z.object({
       .max(1000),
   }),
 });
+
+export const holdProductRequestSchema = z.object({
+  params: uuidParamSchema,
+  body: z.object({
+    reason: z
+      .string({ required_error: 'Hold reason is required.' })
+      .trim()
+      .min(3, 'Hold reason must be at least 3 characters.')
+      .max(1000),
+  }),
+});
+
+export const blockProductRequestSchema = z.object({
+  params: uuidParamSchema,
+  body: z.object({
+    reason: z
+      .string({ required_error: 'Block reason is required.' })
+      .trim()
+      .min(3, 'Block reason must be at least 3 characters.')
+      .max(1000),
+  }),
+});

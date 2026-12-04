@@ -166,7 +166,7 @@ test('Finance Head vendor list uses one text details action without redundant ey
   assert.doesNotMatch(vendorList, /tabIndex=\{?0\}?/);
   assert.match(vendorList, /<th className="px-5 py-4">Vendor<\/th>/);
   assert.match(vendorList, /<td className="px-5 py-4">\s*<p className="font-semibold text-slate-900">\{vendor\.companyName\}<\/p>\s*<p className="mt-1 text-xs text-slate-500">\{vendor\.vendorCode\}<\/p>\s*<\/td>/);
-  assert.match(vendorList, /<td className="px-5 py-4"><StatusBadge status=\{vendor\.status === "blocked" \? "on hold" : vendor\.status\} \/><\/td>/);
+  assert.match(vendorList, /<td className="px-5 py-4"><StatusBadge status=\{getVendorBadgeStatus\(vendor\)\} \/><\/td>/);
   assert.match(vendorList, /to=\{`\/finance-head\/vendors\/\$\{vendor\.id\}\/review`\}/);
   assert.match(vendorList, /aria-label=\{`View details for \$\{vendor\.companyName\}`\}/);
   assert.match(vendorList, />\s*View Details\s*<\/Link>/);

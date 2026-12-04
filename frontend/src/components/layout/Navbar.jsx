@@ -183,6 +183,13 @@ const Navbar = () => {
                           className="text-left flex-1"
                           onClick={async () => {
                             setNotifDropdownOpen(false);
+                            const entityType = String(n.entityType || "").toLowerCase();
+                            const targetId = n.entityId || n.referenceId;
+                            if (entityType === "product_request" && targetId) {
+                              markNotificationRead(n).catch(() => {});
+                              navigate(`/product-requests?id=${targetId}`);
+                              return;
+                            }
                             navigate("/notifications");
                           }}
                         >

@@ -35,7 +35,7 @@ class DashboardController {
   });
 
   getFinanceHeadDashboard = asyncHandler(async (req, res) => {
-    const data = await dashboardService.getFinanceHeadDashboard(req.query);
+    const data = await dashboardService.getFinanceHeadDashboard(req.query, req.user?.id || null);
     res.status(200).json({ success: true, message: 'Finance Head dashboard loaded.', data });
   });
 }

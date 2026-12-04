@@ -8,8 +8,10 @@ import productRequestController from './productRequest.controller.js';
 import { uploadProductRequestAttachments } from './productRequest.upload.js';
 import {
   approveProductRequestSchema,
+  blockProductRequestSchema,
   clarifyProductRequestSchema,
   createProductRequestSchema,
+  holdProductRequestSchema,
   listProductRequestsSchema,
   productRequestIdSchema,
   rejectProductRequestSchema,
@@ -92,6 +94,20 @@ router.post(
   authorize(APPROVAL_ACCESS),
   validate(clarifyProductRequestSchema),
   productRequestController.requestClarification,
+);
+
+router.post(
+  '/:id/hold',
+  authorize(APPROVAL_ACCESS),
+  validate(holdProductRequestSchema),
+  productRequestController.hold,
+);
+
+router.post(
+  '/:id/block',
+  authorize(APPROVAL_ACCESS),
+  validate(blockProductRequestSchema),
+  productRequestController.block,
 );
 
 export default router;

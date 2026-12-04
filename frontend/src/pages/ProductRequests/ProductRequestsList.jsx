@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   CheckCircle2,
@@ -22,10 +22,12 @@ import { useAuth } from "../../context/AuthContext";
 import { hasPermission, normalizeRoleKey, PERMISSIONS, ROLES } from "../../config/permissions";
 import {
   approveProductRequest,
+  blockProductRequest,
   createProductRequest,
   DEPARTMENT_OPTIONS,
   getProductRequestById,
   getProductRequests,
+  holdProductRequest,
   PRODUCT_REQUEST_PRIORITY_OPTIONS,
   PRODUCT_REQUEST_STATUS_OPTIONS,
   rejectProductRequest,
@@ -34,6 +36,7 @@ import {
 } from "../../services/productRequestService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
 import { getErrorMessage, notify } from "../../utils/feedback";
+import { emitNotificationsChanged } from "../../services/notificationService";
 import Button from "../../components/common/Button";
 import ConfirmationModal from "../../components/common/ConfirmationModal";
 import DataTable from "../../components/common/DataTable";
@@ -108,6 +111,101 @@ const canApproveAtStage = (role, status) => {
   return false;
 };
 
+const formatApprovalActionLabel = (action = "") => {
+  const key = String(action || "").toUpperCase();
+  if (key === "SUBMITTED") return "Submitted";
+  if (key === "APPROVED_FINAL") return "Final Approved";
+  if (key === "APPROVED_TEAM_LEAD") return "Approved by Team Lead";
+  if (key === "APPROVED_MANAGER") return "Approved by Manager";
+  if (key === "APPROVED_FINANCE_HEAD") return "Approved by Finance Head";
+  if (key === "CLARIFICATION_REQUESTED") return "Returned for Clarification";
+  if (key === "ON_HOLD") return "Placed On Hold";
+  if (key === "BLOCKED") return "Blocked";
+  if (key === "RESUBMITTED") return "Resubmitted";
+  if (key.startsWith("REJECTED")) return "Rejected";
+  return action || "Updated";
+};
+
+const TIMELINE_STATUS_STYLES = {
+  Approved: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800",
+  Completed: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800",
+  Pending: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
+  "On Hold": "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
+  "Returned for Correction": "bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800",
+  Rejected: "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
+  Blocked: "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
+  Cancelled: "bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700",
+  "Not Started": "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+};
+
+const ACTION_MODAL_META = {
+  approve: {
+    variant: "default",
+    verb: "Approve",
+    description: "Confirm approval of this Product Request according to your authorization level.",
+    confirmLabel: "Confirm Approval",
+    notesLabel: "Remarks (Optional)",
+    requireReason: false,
+    successMessage: "Product request approved.",
+  },
+  reject: {
+    variant: "destructive",
+    verb: "Reject",
+    description: "Please enter the mandatory reason for rejecting this Product Request.",
+    confirmLabel: "Confirm Rejection",
+    notesLabel: "Rejection Reason *",
+    requireReason: true,
+    errorMessage: "Please provide a rejection reason (at least 3 characters).",
+    successMessage: "Product request rejected.",
+  },
+  hold: {
+    variant: "warning",
+    verb: "Place On Hold",
+    description: "Please enter the mandatory reason for temporarily pausing this Product Request.",
+    confirmLabel: "Confirm Hold",
+    notesLabel: "Hold Reason *",
+    requireReason: true,
+    errorMessage: "Please provide a hold reason (at least 3 characters).",
+    successMessage: "Product request placed on hold.",
+  },
+  block: {
+    variant: "destructive",
+    verb: "Block",
+    description: "Please enter the mandatory reason for blocking further progression of this Product Request.",
+    confirmLabel: "Confirm Block",
+    notesLabel: "Block Reason *",
+    requireReason: true,
+    errorMessage: "Please provide a block reason (at least 3 characters).",
+    successMessage: "Product request blocked.",
+  },
+  clarify: {
+    variant: "warning",
+    verb: "Request Clarification on",
+    description: "Please describe the clarification needed from the requester.",
+    confirmLabel: "Send Clarification Request",
+    notesLabel: "Clarification Notes *",
+    requireReason: true,
+    errorMessage: "Please provide a clarification message (at least 3 characters).",
+    successMessage: "Clarification requested.",
+  },
+};
+
+const prStatusBadgeValue = (status) => (status === "BLOCKED" ? "PR_BLOCKED" : status);
+
+const STAGE_ACTION_BUTTONS = [
+  { type: "approve", label: "Approve", classes: "!bg-emerald-600 hover:!bg-emerald-700 !text-white !shadow-emerald-600/20" },
+  { type: "reject", label: "Reject", classes: "!bg-red-600 hover:!bg-red-700 !text-white !shadow-red-600/20" },
+  { type: "hold", label: "Hold", classes: "!bg-amber-600 hover:!bg-amber-700 !text-white !shadow-amber-600/20" },
+  { type: "block", label: "Block", classes: "!bg-slate-800 hover:!bg-slate-900 dark:!bg-slate-700 dark:hover:!bg-slate-600 !text-white" },
+];
+
+const formatNextStageLabel = (nextStage) => {
+  if (nextStage === "COMPLETED") return "Completed (Ready for PO)";
+  if (nextStage === "FINAL_APPROVAL") return "Final Approval";
+  if (!nextStage) return "N/A";
+  return formatRoleLabel(nextStage);
+};
+
 const initialFormState = (user) => ({
   requesterName: `${user?.first_name ?? ""} ${user?.last_name ?? ""}`.trim() || user?.name || "",
   requesterEmail: user?.email || "",
@@ -154,9 +252,30 @@ const SummaryCard = ({ title, value, icon: Icon, tone }) => {
 const ProductRequestsList = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { id: routeIdParam } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestIdParam = routeIdParam || searchParams.get("id");
+  const initialStatusParam = searchParams.get("status");
+  const isTeamLead = normalizeRoleKey(user?.role) === ROLES.TEAM_LEAD;
+  const isManager = normalizeRoleKey(user?.role) === ROLES.MANAGER;
+  const isFinanceHead = normalizeRoleKey(user?.role) === ROLES.FINANCE_HEAD;
 
   const canCreateRequest = hasPermission(user, PERMISSIONS.MANAGE_PRODUCT_REQUESTS);
+  const canApproveRequests = hasPermission(user, PERMISSIONS.APPROVE_PRODUCT_REQUESTS);
   const canCreatePO = hasPermission(user, PERMISSIONS.MANAGE_PURCHASE_ORDERS);
+
+  const isAuthorizedPendingApprover = useCallback(
+    (record) => {
+      if (!canApproveRequests || !record) return false;
+      if (!canApproveAtStage(user?.role, record.status)) return false;
+      const roleKey = normalizeRoleKey(user?.role);
+      if (roleKey !== ROLES.SUPER_ADMIN && record.currentPendingApproverRole) {
+        return normalizeRoleKey(record.currentPendingApproverRole) === roleKey;
+      }
+      return true;
+    },
+    [canApproveRequests, user?.role],
+  );
 
   const [requests, setRequests] = useState([]);
   const [summary, setSummary] = useState({
@@ -174,7 +293,17 @@ const ProductRequestsList = () => {
   const [filters, setFilters] = useState({
     search: "",
     department: "",
-    status: "",
+    status:
+      initialStatusParam ||
+      (!requestIdParam
+        ? isTeamLead
+          ? "PENDING_TEAM_LEAD"
+          : isManager
+            ? "PENDING_MANAGER"
+            : isFinanceHead
+              ? "PENDING_FINANCE_HEAD"
+              : ""
+        : ""),
     priority: "",
     startDate: "",
     endDate: "",
@@ -207,11 +336,15 @@ const ProductRequestsList = () => {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const latestRequestIdRef = useRef(0);
+
   const loadRequests = useCallback(async () => {
+    const requestId = ++latestRequestIdRef.current;
     try {
       setLoading(true);
       setError("");
       const res = await getProductRequests(filters);
+      if (requestId !== latestRequestIdRef.current) return;
       setRequests(res.productRequests);
       setSummary(res.summary);
       setPagination({
@@ -221,15 +354,41 @@ const ProductRequestsList = () => {
         totalPages: res.totalPages,
       });
     } catch (err) {
+      if (requestId !== latestRequestIdRef.current) return;
       setError(getErrorMessage(err, "Failed to load product requests."));
     } finally {
-      setLoading(false);
+      if (requestId === latestRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [filters]);
 
   useEffect(() => {
     loadRequests();
   }, [loadRequests]);
+
+  useEffect(() => {
+    if (!requestIdParam) return;
+    let active = true;
+    setDetailLoading(true);
+    setDetailTarget({ id: requestIdParam, requestNumber: "Loading..." });
+    getProductRequestById(requestIdParam)
+      .then((fullRecord) => {
+        if (active) setDetailTarget(fullRecord);
+      })
+      .catch((err) => {
+        if (active) {
+          setDetailTarget(null);
+          notify.error(getErrorMessage(err, "Failed to load product request details."));
+        }
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestIdParam]);
 
   const departmentOptions = useMemo(() => {
     const merged = Array.from(
@@ -326,34 +485,33 @@ const ProductRequestsList = () => {
   const handleStatusAction = async () => {
     if (!actionState) return;
     const { type, request } = actionState;
+    const meta = ACTION_MODAL_META[type] || ACTION_MODAL_META.approve;
+    const trimmedNotes = actionNotes.trim();
 
-    if (type === "reject" && actionNotes.trim().length < 3) {
-      notify.error("Please provide a rejection reason (at least 3 characters).");
+    if (meta.requireReason && trimmedNotes.length < 3) {
+      notify.error(meta.errorMessage || "Please enter at least 3 characters.");
       return;
     }
-    if (type === "clarify" && actionNotes.trim().length < 3) {
-      notify.error("Please provide a clarification message (at least 3 characters).");
-      return;
-    }
+
+    const actionHandlers = {
+      approve: () => approveProductRequest(request.id, trimmedNotes),
+      reject: () => rejectProductRequest(request.id, trimmedNotes),
+      hold: () => holdProductRequest(request.id, trimmedNotes),
+      block: () => blockProductRequest(request.id, trimmedNotes),
+      clarify: () => requestProductRequestClarification(request.id, trimmedNotes),
+    };
 
     try {
       setActionLoading(true);
-      if (type === "approve") {
-        await approveProductRequest(request.id, actionNotes.trim());
-        notify.success("Product request approved.");
-      } else if (type === "reject") {
-        await rejectProductRequest(request.id, actionNotes.trim());
-        notify.success("Product request rejected.");
-      } else if (type === "clarify") {
-        await requestProductRequestClarification(request.id, actionNotes.trim());
-        notify.success("Clarification requested.");
-      }
+      await actionHandlers[type]();
+      notify.success(meta.successMessage);
 
       setActionState(null);
       setActionNotes("");
+      emitNotificationsChanged();
       await loadRequests();
       if (detailTarget?.id === request.id) {
-        openDetailView(request);
+        await openDetailView(request);
       }
     } catch (err) {
       notify.error(getErrorMessage(err, "Failed to update request status."));
@@ -461,7 +619,7 @@ const ProductRequestsList = () => {
     {
       key: "status",
       label: "Request Status",
-      render: (value) => <StatusBadge status={value} />,
+      render: (value) => <StatusBadge status={prStatusBadgeValue(value)} />,
     },
     {
       key: "actions",
@@ -471,8 +629,9 @@ const ProductRequestsList = () => {
           canCreatePO &&
           ["APPROVED", "PARTIALLY_ORDERED"].includes(row.status) &&
           Number(row.remainingQuantity || 0) > 0;
-        const canAct = canApproveAtStage(user?.role, row.status);
-        const canResubmit = canCreateRequest && row.status === "CLARIFICATION_REQUIRED";
+        const canAct = canApproveRequests && canApproveAtStage(user?.role, row.status);
+        const canResubmit =
+          canCreateRequest && ["CLARIFICATION_REQUIRED", "ON_HOLD"].includes(row.status);
 
         return (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -504,30 +663,20 @@ const ProductRequestsList = () => {
               </button>
             )}
 
-            {canAct && (
-              <>
+            {canAct &&
+              STAGE_ACTION_BUTTONS.map((btn) => (
                 <button
+                  key={btn.type}
                   type="button"
                   onClick={() => {
                     setActionNotes("");
-                    setActionState({ type: "approve", request: row });
+                    setActionState({ type: btn.type, request: row });
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 text-xs font-semibold text-white transition cursor-pointer"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition cursor-pointer ${btn.classes}`}
                 >
-                  Approve
+                  {btn.label}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActionNotes("");
-                    setActionState({ type: "reject", request: row });
-                  }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 hover:bg-red-700 px-2.5 text-xs font-semibold text-white transition cursor-pointer"
-                >
-                  Reject
-                </button>
-              </>
-            )}
+              ))}
           </div>
         );
       },
@@ -985,7 +1134,7 @@ const ProductRequestsList = () => {
                   <h2 className="text-xl font-extrabold font-heading text-slate-900 dark:text-slate-100">
                     {detailTarget.requestNumber}
                   </h2>
-                  <StatusBadge status={detailTarget.status} />
+                  <StatusBadge status={prStatusBadgeValue(detailTarget.status)} />
                   <span
                     className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
                       PRIORITY_STYLES[detailTarget.priority] || PRIORITY_STYLES.MEDIUM
@@ -1000,7 +1149,18 @@ const ProductRequestsList = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setDetailTarget(null)}
+                onClick={() => {
+                  setDetailTarget(null);
+                  if (routeIdParam) {
+                    navigate("/product-requests", { replace: true });
+                    return;
+                  }
+                  if (requestIdParam) {
+                    const nextParams = new URLSearchParams(searchParams);
+                    nextParams.delete("id");
+                    setSearchParams(nextParams, { replace: true });
+                  }
+                }}
                 className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X size={18} />
@@ -1016,7 +1176,8 @@ const ProductRequestsList = () => {
                 {detailTarget.rejectionReason && (
                   <div className="rounded-xl border border-red-200 bg-red-50 dark:border-red-900/40 dark:bg-red-950/30 p-4 text-sm text-red-800 dark:text-red-300">
                     <p className="font-bold flex items-center gap-1.5">
-                      <AlertCircle size={16} /> Rejection Reason
+                      <AlertCircle size={16} />{" "}
+                      {detailTarget.status === "BLOCKED" ? "Block Reason" : "Rejection Reason"}
                     </p>
                     <p className="mt-1">{detailTarget.rejectionReason}</p>
                   </div>
@@ -1025,7 +1186,8 @@ const ProductRequestsList = () => {
                 {detailTarget.clarificationRemarks && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-900/40 dark:bg-amber-950/30 p-4 text-sm text-amber-800 dark:text-amber-300">
                     <p className="font-bold flex items-center gap-1.5">
-                      <HelpCircle size={16} /> Clarification Requested
+                      <HelpCircle size={16} />{" "}
+                      {detailTarget.status === "ON_HOLD" ? "Hold Reason" : "Clarification Requested"}
                     </p>
                     <p className="mt-1">{detailTarget.clarificationRemarks}</p>
                   </div>
@@ -1048,6 +1210,33 @@ const ProductRequestsList = () => {
                     ["Priority", detailTarget.priority],
                     ["Required Delivery Date", fmtDate(detailTarget.requiredDate)],
                     ["Approval Required Level", formatRoleLabel(detailTarget.requiredApprovalRole)],
+                    [
+                      "Current Approval Stage",
+                      detailTarget.status === "ON_HOLD"
+                        ? "On Hold"
+                        : detailTarget.status === "BLOCKED"
+                          ? "Blocked"
+                          : detailTarget.currentApprovalLevel
+                            ? formatRoleLabel(detailTarget.currentApprovalLevel)
+                            : ["APPROVED", "PARTIALLY_ORDERED", "PO_CREATED"].includes(detailTarget.status)
+                              ? "Completed"
+                              : detailTarget.status === "REJECTED"
+                                ? "Rejected"
+                                : "Returned for Clarification",
+                    ],
+                    [
+                      "Current Pending Approver",
+                      detailTarget.currentPendingApproverRole
+                        ? formatRoleLabel(detailTarget.currentPendingApproverRole)
+                        : "None",
+                    ],
+                    ["Next Configured Approval Stage", formatNextStageLabel(detailTarget.nextApprovalStage)],
+                    ...(detailTarget.approvedBy
+                      ? [
+                          ["Final Approved By", detailTarget.approvedBy],
+                          ["Approved At", fmtDateTime(detailTarget.approvedAt)],
+                        ]
+                      : []),
                   ].map(([label, val]) => (
                     <div
                       key={label}
@@ -1159,10 +1348,76 @@ const ProductRequestsList = () => {
                 </div>
 
                 {/* Approval History */}
-                <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-                    Approval History
-                  </p>
+                <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Approval History &amp; Timeline
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 font-semibold text-slate-600 dark:text-slate-300">
+                        Pending Approver:{" "}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {detailTarget.currentPendingApproverRole
+                            ? formatRoleLabel(detailTarget.currentPendingApproverRole)
+                            : "None"}
+                        </strong>
+                      </span>
+                      <span className="rounded-full bg-sky-50 dark:bg-sky-950/40 px-2.5 py-0.5 font-semibold text-[#0090B8]">
+                        Next Stage: <strong>{formatNextStageLabel(detailTarget.nextApprovalStage)}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {Array.isArray(detailTarget.approvalTimeline) && detailTarget.approvalTimeline.length > 0 && (
+                    <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800">
+                      <div className="overflow-x-auto custom-scrollbar">
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-800 text-left font-bold uppercase tracking-wider text-slate-500">
+                            <tr>
+                              <th className="px-3 py-2.5">Approval Level</th>
+                              <th className="px-3 py-2.5">Role</th>
+                              <th className="px-3 py-2.5">Approver</th>
+                              <th className="px-3 py-2.5 text-center">Decision Status</th>
+                              <th className="px-3 py-2.5">Date &amp; Time</th>
+                              <th className="px-3 py-2.5">Comments / Reason</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                            {detailTarget.approvalTimeline.map((stage) => (
+                              <tr key={`${stage.level}-${stage.role}`}>
+                                <td className="px-3 py-2.5 font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                                  Level {stage.level}
+                                </td>
+                                <td className="px-3 py-2.5 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                  {formatRoleLabel(stage.role)}
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                                  {stage.approverName
+                                    ? `${stage.approverName} (${formatRoleLabel(stage.approverRole || stage.role)})`
+                                    : "-"}
+                                </td>
+                                <td className="px-3 py-2.5 text-center">
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${
+                                      TIMELINE_STATUS_STYLES[stage.status] || TIMELINE_STATUS_STYLES["Not Started"]
+                                    }`}
+                                  >
+                                    {stage.status}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                  {stage.decisionAt ? fmtDateTime(stage.decisionAt) : "-"}
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                                  {stage.remarks || "-"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                   {detailTarget.approvalHistory?.length ? (
                     <div className="space-y-2.5">
                       {detailTarget.approvalHistory.map((item) => (
@@ -1172,7 +1427,7 @@ const ProductRequestsList = () => {
                         >
                           <div>
                             <p className="font-bold text-slate-900 dark:text-slate-100">
-                              {item.action}{" "}
+                              {formatApprovalActionLabel(item.action)}{" "}
                               <span className="font-normal text-slate-500">
                                 by {item.performedBy}
                                 {item.performedByRole ? ` (${formatRoleLabel(item.performedByRole)})` : ""}
@@ -1195,52 +1450,53 @@ const ProductRequestsList = () => {
                   )}
                 </div>
 
-                {/* Footer Actions */}
-                <div className="flex flex-wrap justify-end gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-4">
-                  {canCreateRequest && detailTarget.status === "CLARIFICATION_REQUIRED" && (
-                    <Button
-                      variant="primary"
-                      onClick={() => {
-                        const target = detailTarget;
-                        setDetailTarget(null);
-                        openResubmitModal(target);
-                      }}
-                    >
-                      Resubmit Request
-                    </Button>
-                  )}
+                {/* Dedicated Footer Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {isAuthorizedPendingApprover(detailTarget) ? (
+                      <span className="font-bold uppercase tracking-wider text-slate-400">
+                        Approval Decision Actions
+                      </span>
+                    ) : ["APPROVED", "PARTIALLY_ORDERED", "PO_CREATED"].includes(detailTarget.status) &&
+                      detailTarget.requiredApprovalRole === ROLES.TEAM_LEAD ? (
+                      <span>
+                        Final approved at Team Lead stage (no further approval required under configured limit).
+                      </span>
+                    ) : null}
+                  </div>
 
-                  {canApproveAtStage(user?.role, detailTarget.status) && (
-                    <>
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setActionNotes("");
-                          setActionState({ type: "clarify", request: detailTarget });
-                        }}
-                      >
-                        Request Clarification
-                      </Button>
-                      <Button
-                        variant="danger"
-                        onClick={() => {
-                          setActionNotes("");
-                          setActionState({ type: "reject", request: detailTarget });
-                        }}
-                      >
-                        Reject Request
-                      </Button>
+                  <div className="flex flex-wrap justify-end gap-2.5">
+                    {canCreateRequest && ["CLARIFICATION_REQUIRED", "ON_HOLD"].includes(detailTarget.status) && (
                       <Button
                         variant="primary"
                         onClick={() => {
-                          setActionNotes("");
-                          setActionState({ type: "approve", request: detailTarget });
+                          const target = detailTarget;
+                          setDetailTarget(null);
+                          openResubmitModal(target);
                         }}
                       >
-                        Approve Request
+                        Resubmit Request
                       </Button>
-                    </>
-                  )}
+                    )}
+
+                    {isAuthorizedPendingApprover(detailTarget) && (
+                      <>
+                        {STAGE_ACTION_BUTTONS.map((btn) => (
+                          <Button
+                            key={btn.type}
+                            variant="primary"
+                            className={btn.classes}
+                            onClick={() => {
+                              setActionNotes("");
+                              setActionState({ type: btn.type, request: detailTarget });
+                            }}
+                          >
+                            {btn.label}
+                          </Button>
+                        ))}
+                      </>
+                    )}
+                  </div>
                 </div>
               </>
             )}
@@ -1248,51 +1504,34 @@ const ProductRequestsList = () => {
         </div>
       )}
 
-      {/* Confirmation Dialog for Approve / Reject / Request Clarification */}
-      <ConfirmationModal
-        open={Boolean(actionState)}
-        onCancel={() => !actionLoading && setActionState(null)}
-        onConfirm={handleStatusAction}
-        loading={actionLoading}
-        variant={actionState?.type === "reject" ? "destructive" : actionState?.type === "clarify" ? "warning" : "default"}
-        title={
-          actionState?.type === "approve"
-            ? `Approve ${actionState?.request?.requestNumber}`
-            : actionState?.type === "reject"
-              ? `Reject ${actionState?.request?.requestNumber}`
-              : `Request Clarification on ${actionState?.request?.requestNumber}`
-        }
-        description={
-          actionState?.type === "approve"
-            ? "Confirm approval of this Product Request according to your authorization level."
-            : actionState?.type === "reject"
-              ? "Please enter the reason for rejecting this Product Request."
-              : "Please describe the clarification needed from the requester."
-        }
-        confirmLabel={
-          actionState?.type === "approve"
-            ? "Confirm Approval"
-            : actionState?.type === "reject"
-              ? "Confirm Rejection"
-              : "Send Clarification Request"
-        }
-      >
-        <div className="mt-3">
-          <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
-            {actionState?.type === "reject"
-              ? "Rejection Reason *"
-              : actionState?.type === "clarify"
-                ? "Clarification Notes *"
-                : "Remarks (Optional)"}
-          </label>
-          <textarea
-            rows={3}
-            value={actionNotes}
-            onChange={(e) => setActionNotes(e.target.value)}
-            className={areaClass}
-          />
-        </div>
-      </ConfirmationModal>
+      {/* Confirmation Dialog for Approve / Reject / Hold / Block / Clarify */}
+      {(() => {
+        const meta = ACTION_MODAL_META[actionState?.type] || ACTION_MODAL_META.approve;
+        return (
+          <ConfirmationModal
+            open={Boolean(actionState)}
+            onCancel={() => !actionLoading && setActionState(null)}
+            onConfirm={handleStatusAction}
+            loading={actionLoading}
+            variant={meta.variant}
+            title={`${meta.verb} ${actionState?.request?.requestNumber || ""}`.trim()}
+            description={meta.description}
+            confirmLabel={meta.confirmLabel}
+          >
+            <div className="mt-3">
+              <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                {meta.notesLabel}
+              </label>
+              <textarea
+                rows={3}
+                value={actionNotes}
+                onChange={(e) => setActionNotes(e.target.value)}
+                className={areaClass}
+              />
+            </div>
+          </ConfirmationModal>
+        );
+      })()}
     </div>
   );
 };

@@ -1245,6 +1245,13 @@ class DashboardRepository {
       (inv) => !paInvoiceIds.has(inv.id),
     );
 
+    const [pendingProductRequestApprovals, pendingProductRequests] = await Promise.all([
+      prisma.productRequest
+        .count({ where: { deleted_at: null, status: "PENDING_MANAGER" } })
+        .catch(() => 0),
+      this.getPendingProductRequestsQueue("PENDING_MANAGER", 10),
+    ]);
+
     const pendingCount = pendingPAList.length + uniquePendingInvoices.length;
     const pendingAmount =
       pendingPAList.reduce((acc, item) => acc + toNumber(item.amount), 0) +
@@ -1497,6 +1504,7 @@ class DashboardRepository {
       summary: {
         pendingPaymentApprovals: pendingCount,
         pendingAmount,
+        pendingProductRequestApprovals,
         approvedPayments: approvedCount,
         approvedAmount,
         rejectedPayments: rejectedCount,
@@ -1512,6 +1520,7 @@ class DashboardRepository {
       approvedPayments: { count: approvedCount, amount: approvedAmount },
       rejectedPayments: { count: rejectedCount, amount: rejectedAmount },
       todayRequests: { count: todayCount, amount: todayAmount },
+      pendingProductRequests,
       thisWeekRequests: { count: weekCount, amount: weekAmount },
       thisMonthRequests: { count: monthCount, amount: monthAmount },
       paymentApprovals: combinedPaymentApprovals.slice(0, 10),
@@ -1596,6 +1605,9 @@ class DashboardRepository {
       awaitingAmount,
       highValueCount,
       approvedInPeriod,
+      approvedPaymentCount,
+      pendingPaymentApprovalCount,
+      approvedPaymentApprovalCount,
       rejectedInPeriod,
       failed,
       scheduled,
@@ -1615,6 +1627,26 @@ class DashboardRepository {
         _sum: { amount: true },
       }),
       prisma.payment.count({
+        where: {
+          OR: [
+            { approval_status: "APPROVED" },
+            { status: { in: ["INITIATED", "PROCESSING", "SUCCESS", "success", "APPROVED"] } },
+          ],
+        },
+      }),
+      prisma.paymentApproval.count({
+        where: {
+          status: "PENDING",
+          required_role: "FINANCE_HEAD",
+        },
+      }).catch(() => 0),
+      prisma.paymentApproval.count({
+        where: {
+          status: "APPROVED",
+          required_role: "FINANCE_HEAD",
+        },
+      }).catch(() => 0),
+      prisma.payment.count({
         where: { status: "FAILED", ...highValueWhere, ...createdAtRange },
       }),
       prisma.payment.count({
@@ -1631,10 +1663,41 @@ class DashboardRepository {
       awaitingAmount: toNumber(awaitingAmount._sum.amount),
       highValueCount,
       approvedAmountInPeriod: toNumber(approvedInPeriod._sum.amount),
+      approvedCount: approvedPaymentCount + approvedPaymentApprovalCount,
+      pendingPaymentApprovals: awaitingApproval + pendingPaymentApprovalCount,
       rejectedInPeriod,
       failed,
       scheduled,
     };
+  }
+
+  async getFinanceHeadNotifications(userId, limit = 6) {
+    if (!userId) return [];
+    const records = await prisma.notification.findMany({
+      where: { user_id: userId },
+      orderBy: { created_at: "desc" },
+      take: limit,
+      select: {
+        id: true,
+        title: true,
+        message: true,
+        type: true,
+        entity_type: true,
+        entity_id: true,
+        is_read: true,
+        created_at: true,
+      },
+    });
+    return records.map((n) => ({
+      id: n.id,
+      title: n.title,
+      message: n.message,
+      type: n.type,
+      entityType: n.entity_type,
+      entityId: n.entity_id,
+      isRead: n.is_read,
+      createdAt: n.created_at,
+    }));
   }
 
   financeHeadInvoiceApprovalWhere(extra = {}) {
@@ -2175,6 +2238,9 @@ class DashboardRepository {
 
     // Team Lead (formerly L1)
     if (role === "TEAM_LEAD") {
+      counts.pendingProductRequestApprovals = await prisma.productRequest
+        .count({ where: { deleted_at: null, status: "PENDING_TEAM_LEAD" } })
+        .catch(() => 0);
       const pendingInvoices = await prisma.invoice.count({
         where: { deleted_at: null, status: "PENDING_TEAM_LEAD" },
       });
@@ -2183,6 +2249,9 @@ class DashboardRepository {
 
     // Manager (formerly L2)
     if (role === "MANAGER") {
+      counts.pendingProductRequestApprovals = await prisma.productRequest
+        .count({ where: { deleted_at: null, status: "PENDING_MANAGER" } })
+        .catch(() => 0);
       const [pendingInvoices, pendingPayments] = await Promise.all([
         prisma.invoice.count({
           where: { deleted_at: null, status: "PENDING_MANAGER" },
@@ -2211,6 +2280,44 @@ class DashboardRepository {
     }
 
     return counts;
+  }
+
+  async countPendingProductRequests(status = "PENDING_FINANCE_HEAD") {
+    try {
+      return await prisma.productRequest.count({
+        where: { deleted_at: null, status },
+      });
+    } catch {
+      return 0;
+    }
+  }
+
+  async getPendingProductRequestsQueue(status = "PENDING_TEAM_LEAD", take = 10) {
+    try {
+      const records = await prisma.productRequest.findMany({
+        where: { deleted_at: null, status },
+        orderBy: [{ required_date: "asc" }, { request_date: "desc" }],
+        take,
+      });
+      return records.map((r) => ({
+        id: r.id,
+        requestNumber: r.request_number,
+        requesterName: r.requester_name,
+        department: r.department,
+        productName: r.product_name,
+        unit: r.unit || "",
+        quantity: Number(r.quantity || 0),
+        estimatedUnitPrice: Number(r.estimated_unit_price || 0),
+        totalEstimatedAmount: Number(r.total_estimated_amount || 0),
+        currency: r.currency || "INR",
+        priority: r.priority || "MEDIUM",
+        requiredDate: r.required_date,
+        requestDate: r.request_date || r.created_at,
+        status: r.status,
+      }));
+    } catch {
+      return [];
+    }
   }
 
   /**

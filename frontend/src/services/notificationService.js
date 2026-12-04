@@ -12,6 +12,8 @@ const mapNotification = (n) => ({
   referenceId: n.reference_id,
   entityType: n.entity_type,
   entityId: n.entity_id,
+  productRequestId: n.productRequestId || null,
+  actionUrl: n.actionUrl || null,
   isRead: n.is_read,
   readAt: n.read_at,
   createdAt: n.created_at,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -25,11 +25,14 @@ import { formatRoleLabel } from "../../utils/displayFormatters";
 import {
   approveVendor,
   blockVendor,
+  getVendorBadgeStatus,
   getVendorById,
   getVendorReviewHistory,
   holdVendor,
   rejectVendor,
   returnVendorToPending,
+  unblockVendor,
+  VENDOR_CHANGED_EVENT,
 } from "../../services/vendorService";
 import { getErrorMessage, notify } from "../../utils/feedback";
 import { emitNotificationsChanged } from "../../services/notificationService";
@@ -43,6 +46,9 @@ const initialReviewForm = {
   blockCategory: "",
   remarks: "",
 };
+
+const decisionTextareaClass =
+  "mt-2 block h-28 w-full min-w-0 max-w-full box-border resize-none overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-normal normal-case tracking-normal leading-relaxed text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500";
 
 const actionRequiresReason = (type) => ["reject", "hold", "block", "pending"].includes(type);
 
@@ -96,8 +102,10 @@ const FinanceHeadVendorReview = () => {
   const [action, setAction] = useState(null);
   const [reviewForm, setReviewForm] = useState(initialReviewForm);
   const [submitting, setSubmitting] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const loadVendor = useCallback(async () => {
+    const requestId = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -105,12 +113,17 @@ const FinanceHeadVendorReview = () => {
         getVendorById(vendorId),
         getVendorReviewHistory(vendorId),
       ]);
+      if (requestId !== loadSeqRef.current) return;
       setVendor(vendorResult);
       setHistory(historyResult);
     } catch (err) {
-      setError(getErrorMessage(err, "Vendor review details could not be loaded."));
+      if (requestId === loadSeqRef.current) {
+        setError(getErrorMessage(err, "Vendor review details could not be loaded."));
+      }
     } finally {
-      setLoading(false);
+      if (requestId === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [vendorId]);
 
@@ -118,16 +131,30 @@ const FinanceHeadVendorReview = () => {
     loadVendor();
   }, [loadVendor]);
 
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") loadVendor();
+    };
+    window.addEventListener(VENDOR_CHANGED_EVENT, loadVendor);
+    window.addEventListener("focus", loadVendor);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(VENDOR_CHANGED_EVENT, loadVendor);
+      window.removeEventListener("focus", loadVendor);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [loadVendor]);
+
   const openAction = (type) => {
     setAction(type);
     setReviewForm(initialReviewForm);
   };
 
-  const closeAction = () => {
+  const closeAction = useCallback(() => {
     if (submitting) return;
     setAction(null);
     setReviewForm(initialReviewForm);
-  };
+  }, [submitting]);
 
   const submitAction = async () => {
     if (!vendor || !action) return;
@@ -137,6 +164,10 @@ const FinanceHeadVendorReview = () => {
     }
     if (action === "hold" && !reviewForm.correctiveAction.trim()) {
       notify.error("Corrective action is required before placing a vendor on hold.");
+      return;
+    }
+    if (["approve", "unblock"].includes(action) && vendor.approvalReadiness && !vendor.approvalReadiness.ready) {
+      notify.error(getReadinessReasons(vendor.approvalReadiness).join(", "));
       return;
     }
 
@@ -155,6 +186,9 @@ const FinanceHeadVendorReview = () => {
       } else if (action === "block") {
         await blockVendor(vendor.id, payload);
         notify.success("Vendor blocked successfully.");
+      } else if (action === "unblock") {
+        await unblockVendor(vendor.id, payload);
+        notify.success("Vendor unblocked and approved successfully.");
       } else if (action === "pending") {
         await returnVendorToPending(vendor.id, payload);
         notify.success("Vendor returned to pending review.");
@@ -195,12 +229,14 @@ const FinanceHeadVendorReview = () => {
   const canReviewPending = canReviewVendors && vendor.status === "pending";
   const canApproveVendor = canReviewPending;
   const canReturnPending = canReviewVendors && ["blocked", "rejected"].includes(vendor.status);
+  const canUnblockVendor = canReviewVendors && vendor.status === "blocked" && vendor.lastReviewAction === "block";
   const canBlockVendor = canReviewVendors && ["pending", "active", "approved"].includes(vendor.status);
   const actionTitle = {
     approve: "Approve Vendor",
     reject: "Reject Vendor",
     hold: "Place Vendor On Hold",
     block: "Block Vendor",
+    unblock: "Unblock Vendor",
     pending: "Return Vendor To Pending",
   }[action] || "Vendor Review";
 
@@ -215,7 +251,7 @@ const FinanceHeadVendorReview = () => {
           <h1 className="mt-4 text-3xl font-bold tracking-tight text-slate-950">{vendor.companyName}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-700">{vendor.vendorCode}</span>
-            <StatusBadge status={vendor.status === "blocked" ? "on hold" : vendor.status} />
+            <StatusBadge status={getVendorBadgeStatus(vendor)} />
           </div>
         </div>
 
@@ -242,6 +278,12 @@ const FinanceHeadVendorReview = () => {
             <button type="button" onClick={() => openAction("block")} className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-black">
               <ShieldCheck size={16} />
               Block
+            </button>
+          )}
+          {canUnblockVendor && (
+            <button type="button" onClick={() => openAction("unblock")} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
+              <Check size={16} />
+              Unblock
             </button>
           )}
           {canReturnPending && (
@@ -345,19 +387,19 @@ const FinanceHeadVendorReview = () => {
         open={Boolean(action)}
         title={actionTitle}
         description={`${vendor.companyName} (${vendor.vendorCode})`}
-        confirmLabel={action === "approve" ? "Approve" : "Confirm"}
+        confirmLabel={action === "approve" ? "Approve" : action === "unblock" ? "Unblock" : "Confirm"}
         variant={["reject", "block"].includes(action) ? "destructive" : action === "hold" ? "warning" : "default"}
         loading={submitting}
         disabled={
           (actionRequiresReason(action) && !reviewForm.reason.trim()) ||
           (action === "hold" && !reviewForm.correctiveAction.trim()) ||
-          (action === "approve" && !readiness.ready)
+          (["approve", "unblock"].includes(action) && !readiness.ready)
         }
         onCancel={closeAction}
         onConfirm={submitAction}
       >
-        <div className="space-y-4">
-          {action === "approve" && (
+        <div className="space-y-4 min-w-0">
+          {["approve", "unblock"].includes(action) && (
             <div className={`rounded-xl border p-3 text-sm ${readiness.ready ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
               <p className="font-semibold">
                 {readiness.ready
@@ -377,10 +419,12 @@ const FinanceHeadVendorReview = () => {
           )}
 
           {actionRequiresReason(action) && (
-            <label className="block text-sm font-semibold text-slate-700">
+            <label className="block w-full min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-300">
               Reason *
               <textarea
-                className="mt-2 h-24 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                rows={4}
+                wrap="soft"
+                className={decisionTextareaClass}
                 value={reviewForm.reason}
                 onChange={(event) => setReviewForm((current) => ({ ...current, reason: event.target.value }))}
                 placeholder="Enter the decision reason"
@@ -390,16 +434,18 @@ const FinanceHeadVendorReview = () => {
 
           {action === "hold" && (
             <>
-              <label className="block text-sm font-semibold text-slate-700">
+              <label className="block w-full min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-300">
                 Corrective action *
                 <textarea
-                  className="mt-2 h-20 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  rows={3}
+                  wrap="soft"
+                  className={decisionTextareaClass}
                   value={reviewForm.correctiveAction}
                   onChange={(event) => setReviewForm((current) => ({ ...current, correctiveAction: event.target.value }))}
                   placeholder="Describe what the vendor must correct"
                 />
               </label>
-              <label className="block text-sm font-semibold text-slate-700">
+              <label className="block w-full min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-300">
                 Follow-up date
                 <DateInput
                   value={reviewForm.followUpDate}
@@ -412,11 +458,11 @@ const FinanceHeadVendorReview = () => {
           )}
 
           {action === "block" && (
-            <label className="block text-sm font-semibold text-slate-700">
+            <label className="block w-full min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-300">
               Block category
               <input
                 type="text"
-                className="mt-2 h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500"
+                className="mt-2 block h-10 w-full min-w-0 max-w-full box-border rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm font-normal normal-case tracking-normal text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
                 value={reviewForm.blockCategory}
                 onChange={(event) => setReviewForm((current) => ({ ...current, blockCategory: event.target.value }))}
                 placeholder="Compliance, banking, legal, or operational"
@@ -424,10 +470,12 @@ const FinanceHeadVendorReview = () => {
             </label>
           )}
 
-          <label className="block text-sm font-semibold text-slate-700">
+          <label className="block w-full min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-300">
             Comments
             <textarea
-              className="mt-2 h-24 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+              rows={4}
+              wrap="soft"
+              className={decisionTextareaClass}
               value={reviewForm.remarks}
               onChange={(event) => setReviewForm((current) => ({ ...current, remarks: event.target.value }))}
               placeholder="Add optional Finance review comments"

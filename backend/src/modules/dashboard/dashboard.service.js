@@ -280,6 +280,10 @@ class DashboardService {
         threeWayMatching,
       },
       pendingActions: pendingCounts,
+      pendingProductRequests:
+        user.role === "TEAM_LEAD"
+          ? await dashboardRepository.getPendingProductRequestsQueue("PENDING_TEAM_LEAD", 10)
+          : [],
       recentActivity,
     };
   }
@@ -293,16 +297,31 @@ class DashboardService {
     return stats;
   }
 
-  async getFinanceHeadDashboard(query = {}) {
+  async getFinanceHeadDashboard(query = {}, userId = null) {
     const filters = this.parseAnalyticsFilters(query);
-    const [vendorReview, payments, employees, paymentTrend, recentActivity] =
-      await Promise.all([
-        dashboardRepository.getFinanceHeadVendorReviewAnalytics(filters),
-        dashboardRepository.getFinanceHeadPaymentAnalytics(filters),
-        dashboardRepository.getFinanceHeadManagedEmployeeAnalytics(filters),
-        dashboardRepository.getFinanceHeadPaymentTrend(filters),
-        dashboardRepository.getFinanceHeadRecentActivity(filters, 8),
-      ]);
+    const [
+      vendorReview,
+      payments,
+      employees,
+      paymentTrend,
+      recentActivity,
+      threeWayMatchingStats,
+      invoiceApprovals,
+      pendingProductRequestApprovals,
+      pendingProductRequests,
+      recentNotifications,
+    ] = await Promise.all([
+      dashboardRepository.getFinanceHeadVendorReviewAnalytics(filters),
+      dashboardRepository.getFinanceHeadPaymentAnalytics(filters),
+      dashboardRepository.getFinanceHeadManagedEmployeeAnalytics(filters),
+      dashboardRepository.getFinanceHeadPaymentTrend(filters),
+      dashboardRepository.getFinanceHeadRecentActivity(filters, 8),
+      dashboardRepository.getThreeWayMatchStats().catch(() => ({ pending: 0, adminPending: 0, unmatched: 0 })),
+      dashboardRepository.getFinanceHeadInvoiceApprovalAnalytics(filters).catch(() => ({ awaitingApproval: 0 })),
+      dashboardRepository.countPendingProductRequests('PENDING_FINANCE_HEAD'),
+      dashboardRepository.getPendingProductRequestsQueue('PENDING_FINANCE_HEAD', 5),
+      dashboardRepository.getFinanceHeadNotifications(userId, 6).catch(() => []),
+    ]);
 
     return {
       filters: {
@@ -316,6 +335,16 @@ class DashboardService {
         vendorReview,
         payments,
         employees,
+        productRequests: {
+          pendingApproval: pendingProductRequestApprovals,
+        },
+        threeWayMatching: {
+          pendingReview: Number(threeWayMatchingStats.pending || 0) + Number(threeWayMatchingStats.adminPending || 0),
+          unmatched: Number(threeWayMatchingStats.unmatched || 0),
+        },
+        invoices: {
+          awaitingApproval: Number(invoiceApprovals.awaitingApproval || 0),
+        },
       },
       charts: {
         vendorReviewStatusDistribution: vendorReview.statusDistribution,
@@ -324,6 +353,8 @@ class DashboardService {
       trends: {
         highValuePayments: paymentTrend,
       },
+      pendingProductRequests,
+      recentNotifications,
       recentActivity,
     };
   }

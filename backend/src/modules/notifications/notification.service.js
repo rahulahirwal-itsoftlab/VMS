@@ -114,11 +114,27 @@ const parseDateFilter = (value, fieldName) => {
 
 const sanitizeNotification = (notification) => {
   if (!notification) return null;
-  const paymentApprovalId = notification.entity_type === 'payment_approval' ? notification.entity_id : null;
-  const invoiceId = notification.reference_id || (notification.entity_type === 'invoice' ? notification.entity_id : null);
-  const actionUrl = paymentApprovalId
-    ? `/payment-approvals/${paymentApprovalId}`
-    : (invoiceId ? `/invoices/${invoiceId}` : null);
+  const entityType = String(notification.entity_type || '').toLowerCase();
+  const resolvedEntityId = notification.reference_id || notification.entity_id || null;
+  const paymentApprovalId = entityType === 'payment_approval' ? notification.entity_id : null;
+  const productRequestId = entityType === 'product_request' ? resolvedEntityId : null;
+  const invoiceId =
+    entityType === 'invoice' || !entityType
+      ? (notification.reference_id || (entityType === 'invoice' ? notification.entity_id : null))
+      : null;
+
+  let actionUrl = null;
+  if (paymentApprovalId) {
+    actionUrl = `/payment-approvals/${paymentApprovalId}`;
+  } else if (productRequestId) {
+    actionUrl = `/product-requests?id=${productRequestId}`;
+  } else if (entityType === 'payment' && notification.entity_id) {
+    actionUrl = `/payments?id=${notification.entity_id}`;
+  } else if (entityType === 'purchase_order' && notification.entity_id) {
+    actionUrl = `/purchase-orders/${notification.entity_id}`;
+  } else if (invoiceId) {
+    actionUrl = `/invoices/${invoiceId}`;
+  }
 
   return {
     id: notification.id,
@@ -144,6 +160,7 @@ const sanitizeNotification = (notification) => {
     created_at: notification.created_at,
     createdAt: notification.created_at,
     paymentApprovalId,
+    productRequestId,
     invoiceId,
     purchaseOrderId: (notification.metadata && typeof notification.metadata === 'object') ? notification.metadata.purchaseOrderId || null : null,
     threeWayMatchingId: (notification.metadata && typeof notification.metadata === 'object') ? notification.metadata.threeWayMatchingId || null : null,
@@ -334,13 +351,14 @@ class NotificationService {
   // VENDOR NOTIFICATIONS
   // ────────────────────────────────────────────────────────────────────────────
 
-  async notifyVendorStatusChange(vendor, newStatus, actorName) {
+  async notifyVendorStatusChange(vendor, newStatus, actorName, reviewAction = null) {
     if (!vendor.created_by_id) return;
     const normalizedStatus = String(newStatus || '').toUpperCase();
     const approved = normalizedStatus === 'ACTIVE' || normalizedStatus === 'APPROVED';
     const pending = normalizedStatus === 'PENDING';
     const rejected = normalizedStatus === 'INACTIVE' || normalizedStatus === 'REJECTED';
     const blocked = normalizedStatus === 'BLOCKED';
+    const isExplicitBlock = blocked && String(reviewAction || '').toLowerCase() === 'block';
 
     const typeMap = {
       PENDING:  NOTIFICATION_TYPES.VENDOR_CREATED,
@@ -353,14 +371,16 @@ class NotificationService {
       PENDING:  'Vendor Pending Review',
       ACTIVE: 'Vendor Approved',
       INACTIVE: 'Vendor Rejected',
-      BLOCKED:  'Vendor On Hold',
+      BLOCKED:  isExplicitBlock ? 'Vendor Blocked' : 'Vendor On Hold',
     };
 
     const messageMap = {
       PENDING: `Vendor "${vendor.name}" is pending Finance review.`,
       ACTIVE: `Your vendor "${vendor.name}" has been approved by ${actorName}. You can now create purchase orders.`,
       INACTIVE: `Your vendor "${vendor.name}" has been rejected by ${actorName}. Please review and resubmit.`,
-      BLOCKED:  `Your vendor "${vendor.name}" has been placed on hold by ${actorName}.`,
+      BLOCKED:  isExplicitBlock
+        ? `Your vendor "${vendor.name}" has been blocked by ${actorName}.`
+        : `Your vendor "${vendor.name}" has been placed on hold by ${actorName}.`,
     };
     const statusKey = approved ? 'ACTIVE' : pending ? 'PENDING' : rejected ? 'INACTIVE' : blocked ? 'BLOCKED' : normalizedStatus;
 

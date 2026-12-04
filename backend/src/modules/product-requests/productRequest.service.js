@@ -4,23 +4,11 @@ import { ROLES } from '../../zodSchema/index.js';
 import approvalRepository from '../approvals/approval.repository.js';
 import notificationService from '../notifications/notification.service.js';
 import productRequestRepository, { ensureProductRequestSchema } from './productRequest.repository.js';
-import {
-  PRODUCT_REQUEST_APPROVAL_LIMITS,
-  PRODUCT_REQUEST_STATUS,
-} from './productRequest.constants.js';
+import { PRODUCT_REQUEST_STATUS } from './productRequest.constants.js';
 
 const roundMoney = (val) => Math.round((Number(val || 0) + Number.EPSILON) * 100) / 100;
 
-const getRequiredApprovalRole = (totalEstimatedAmount) => {
-  const amount = Number(totalEstimatedAmount || 0);
-  if (amount <= PRODUCT_REQUEST_APPROVAL_LIMITS.TEAM_LEAD_MAX) {
-    return ROLES.TEAM_LEAD;
-  }
-  if (amount <= PRODUCT_REQUEST_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
-    return ROLES.MANAGER;
-  }
-  return ROLES.FINANCE_HEAD;
-};
+const getRequiredApprovalRole = () => ROLES.FINANCE_HEAD;
 
 const getCurrentApprovalLevelFromStatus = (status) => {
   if (status === PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD) return 'TEAM_LEAD';
@@ -41,6 +29,201 @@ const canUserActAtLevel = (userRole, currentStatus) => {
     return true;
   }
   return false;
+};
+
+const getConfiguredApprovalStages = () => [
+  { level: 1, role: ROLES.TEAM_LEAD },
+  { level: 2, role: ROLES.MANAGER },
+  { level: 3, role: ROLES.FINANCE_HEAD },
+];
+
+const formatActorName = (userObj) => {
+  if (!userObj) return null;
+  return `${userObj.first_name || ''} ${userObj.last_name || ''}`.trim() || userObj.email || null;
+};
+
+const PHASE_ORDER = {
+  SUBMITTED: 1,
+  RESUBMITTED: 2,
+  APPROVED_TEAM_LEAD: 3,
+  APPROVED_MANAGER: 4,
+  APPROVED_FINANCE_HEAD: 5,
+  APPROVED_FINAL: 6,
+  CLARIFICATION_REQUESTED: 7,
+  ON_HOLD: 7,
+  REJECTED: 8,
+  BLOCKED: 9,
+};
+
+const buildApprovalTimeline = (record, rawHistory = []) => {
+  const stages = getConfiguredApprovalStages(record.total_estimated_amount);
+  const chronological = [...rawHistory].sort((a, b) => {
+    const tDiff = new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+    if (tDiff !== 0) return tDiff;
+    return (PHASE_ORDER[a.action] || 99) - (PHASE_ORDER[b.action] || 99);
+  });
+
+  let cycleStartIdx = 0;
+  for (let i = chronological.length - 1; i >= 0; i -= 1) {
+    if (chronological[i].action === 'RESUBMITTED') {
+      cycleStartIdx = i;
+      break;
+    }
+  }
+  const cycleLogs = chronological.slice(cycleStartIdx);
+  const isFinalized = ['APPROVED', 'PARTIALLY_ORDERED', 'PO_CREATED'].includes(record.status);
+  const isRejected =
+    record.status === PRODUCT_REQUEST_STATUS.REJECTED ||
+    record.status === PRODUCT_REQUEST_STATUS.BLOCKED;
+  const currentPendingApproverRole =
+    getCurrentApprovalLevelFromStatus(record.status) ||
+    (record.status === PRODUCT_REQUEST_STATUS.ON_HOLD ? record.current_approval_level || null : null);
+  const currentPendingIdx = currentPendingApproverRole
+    ? stages.findIndex((s) => s.role === currentPendingApproverRole)
+    : -1;
+
+  const timeline = stages.map(({ level, role }, stageIdx) => {
+    const stagePendingStatus = `PENDING_${role}`;
+    const approvalLog = cycleLogs.find(
+      (entry) =>
+        entry.from_status === stagePendingStatus &&
+        (entry.action === `APPROVED_${role}` || entry.action === 'APPROVED_FINAL'),
+    );
+    if (approvalLog) {
+      return {
+        level,
+        role,
+        status: 'Approved',
+        approverName: formatActorName(approvalLog.performed_by) || (isFinalized ? formatActorName(record.approved_by) : null),
+        approverRole: approvalLog.performed_by?.role || role,
+        decisionAt: approvalLog.created_at || null,
+        remarks: approvalLog.remarks || null,
+      };
+    }
+
+    const rejectLog = cycleLogs.find(
+      (entry) =>
+        entry.from_status === stagePendingStatus &&
+        (entry.action === 'REJECTED' || entry.action === 'BLOCKED'),
+    );
+    if (rejectLog) {
+      return {
+        level,
+        role,
+        status: rejectLog.action === 'BLOCKED' ? 'Blocked' : 'Rejected',
+        approverName: formatActorName(rejectLog.performed_by) || formatActorName(record.rejected_by),
+        approverRole: rejectLog.performed_by?.role || role,
+        decisionAt: rejectLog.created_at || record.rejected_at || null,
+        remarks: record.rejection_reason || rejectLog.remarks || null,
+      };
+    }
+
+    if (record.status === PRODUCT_REQUEST_STATUS.ON_HOLD) {
+      const holdLog = [...cycleLogs]
+        .reverse()
+        .find((entry) => entry.from_status === stagePendingStatus && entry.action === 'ON_HOLD');
+      if (holdLog) {
+        return {
+          level,
+          role,
+          status: 'On Hold',
+          approverName: formatActorName(holdLog.performed_by),
+          approverRole: holdLog.performed_by?.role || role,
+          decisionAt: holdLog.created_at || null,
+          remarks: record.clarification_remarks || holdLog.remarks || null,
+        };
+      }
+    }
+
+    if (record.status === PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED) {
+      const clarifyLog = [...cycleLogs]
+        .reverse()
+        .find((entry) => entry.from_status === stagePendingStatus && entry.action === 'CLARIFICATION_REQUESTED');
+      if (clarifyLog) {
+        return {
+          level,
+          role,
+          status: 'Returned for Correction',
+          approverName: formatActorName(clarifyLog.performed_by),
+          approverRole: clarifyLog.performed_by?.role || role,
+          decisionAt: clarifyLog.created_at || null,
+          remarks: record.clarification_remarks || clarifyLog.remarks || null,
+        };
+      }
+    }
+
+    if (record.status === stagePendingStatus) {
+      return {
+        level,
+        role,
+        status: 'Pending',
+        approverName: null,
+        approverRole: role,
+        decisionAt: null,
+        remarks: null,
+      };
+    }
+
+    if (currentPendingIdx > stageIdx) {
+      return {
+        level,
+        role,
+        status: 'Approved',
+        approverName: null,
+        approverRole: role,
+        decisionAt: null,
+        remarks: null,
+      };
+    }
+
+    if (isFinalized) {
+      return {
+        level,
+        role,
+        status: 'Completed',
+        approverName: formatActorName(record.approved_by),
+        approverRole: record.approved_by?.role || null,
+        decisionAt: record.approved_at || null,
+        remarks: 'Finalized by higher authority',
+      };
+    }
+
+    if (isRejected) {
+      return {
+        level,
+        role,
+        status: 'Cancelled',
+        approverName: null,
+        approverRole: role,
+        decisionAt: null,
+        remarks: null,
+      };
+    }
+
+    return {
+      level,
+      role,
+      status: 'Not Started',
+      approverName: null,
+      approverRole: role,
+      decisionAt: null,
+      remarks: null,
+    };
+  });
+
+  let nextApprovalStage = null;
+  if (currentPendingApproverRole) {
+    const idx = stages.findIndex((s) => s.role === currentPendingApproverRole);
+    nextApprovalStage = idx !== -1 && idx + 1 < stages.length ? stages[idx + 1].role : 'FINAL_APPROVAL';
+  } else if (isFinalized) {
+    nextApprovalStage = 'COMPLETED';
+  }
+
+  return {
+    approvalTimeline: timeline,
+    currentPendingApproverRole,
+    nextApprovalStage,
+  };
 };
 
 const generateRequestNumber = async () => {
@@ -78,7 +261,7 @@ const generateRequestNumber = async () => {
   return candidate;
 };
 
-const formatRecord = (record, approvalHistory = null) => {
+const formatRecord = (record, approvalHistory = null, timelineMeta = null) => {
   const quantity = Number(record.quantity || 0);
   const orderedQuantity = Number(record.ordered_quantity || 0);
   const remainingQuantity = Math.max(0, Number((quantity - orderedQuantity).toFixed(3)));
@@ -137,6 +320,7 @@ const formatRecord = (record, approvalHistory = null) => {
         }))
       : [],
     ...(approvalHistory !== null && { approvalHistory }),
+    ...(timelineMeta || {}),
   };
 };
 
@@ -221,7 +405,11 @@ class ProductRequestService {
       performedByRole: entry.performed_by?.role || null,
     }));
 
-    return formatRecord(record, formattedHistory);
+    return formatRecord(
+      record,
+      formattedHistory,
+      buildApprovalTimeline(record, history),
+    );
   }
 
   async createProductRequest(payload, files = [], user, req = null) {
@@ -316,8 +504,11 @@ class ProductRequestService {
       throw new ApiError(403, 'You can only resubmit your own product requests.');
     }
 
-    if (existing.status !== PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED) {
-      throw new ApiError(400, 'Only requests awaiting clarification can be resubmitted.');
+    if (
+      existing.status !== PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED &&
+      existing.status !== PRODUCT_REQUEST_STATUS.ON_HOLD
+    ) {
+      throw new ApiError(400, 'Only requests awaiting clarification or on hold can be resubmitted.');
     }
 
     const quantity = payload.quantity !== undefined ? Number(payload.quantity) : Number(existing.quantity);
@@ -406,17 +597,20 @@ class ProductRequestService {
       );
     }
 
-    const totalAmount = Number(existing.total_estimated_amount || 0);
+    if (existing.created_by_id === user.id && user.role !== ROLES.SUPER_ADMIN) {
+      throw new ApiError(403, 'You cannot approve your own product request.');
+    }
+
     let nextStatus = PRODUCT_REQUEST_STATUS.APPROVED;
     let nextLevel = null;
 
     if (existing.status === PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD) {
-      if (totalAmount > PRODUCT_REQUEST_APPROVAL_LIMITS.TEAM_LEAD_MAX && user.role !== ROLES.SUPER_ADMIN) {
+      if (user.role !== ROLES.SUPER_ADMIN) {
         nextStatus = PRODUCT_REQUEST_STATUS.PENDING_MANAGER;
         nextLevel = 'MANAGER';
       }
     } else if (existing.status === PRODUCT_REQUEST_STATUS.PENDING_MANAGER) {
-      if (totalAmount > PRODUCT_REQUEST_APPROVAL_LIMITS.FINANCE_HEAD_MIN && user.role !== ROLES.SUPER_ADMIN) {
+      if (user.role !== ROLES.SUPER_ADMIN) {
         nextStatus = PRODUCT_REQUEST_STATUS.PENDING_FINANCE_HEAD;
         nextLevel = 'FINANCE_HEAD';
       }
@@ -477,150 +671,197 @@ class ProductRequestService {
               .catch(() => {}),
           ]
         : []),
+      ...(nextLevel
+        ? [
+            notificationService
+              .createNotificationsForRole(
+                nextLevel,
+                'PRODUCT_REQUEST_APPROVAL_REQUIRED',
+                'Product Request Requires Approval',
+                `${existing.request_number} (${existing.product_name}) requires ${nextLevel === 'MANAGER' ? 'Manager' : 'Finance Head'} approval.`,
+                'product_request',
+                id,
+              )
+              .catch(() => {}),
+          ]
+        : []),
+    ]);
+
+    return formatRecord(updated);
+  }
+
+  async _applyDecisionWithReason(
+    id,
+    user,
+    req,
+    {
+      actionVerb,
+      actionErrorVerb,
+      nextStatus,
+      nextApprovalLevel = null,
+      updateFields = {},
+      approvalAction,
+      auditAction,
+      auditRemarks,
+      remarks,
+      notificationType,
+      notificationTitle,
+      notificationMessage,
+    },
+  ) {
+    const existing = await productRequestRepository.findById(id);
+    if (!existing || existing.deleted_at) {
+      throw new ApiError(404, 'Product request not found.');
+    }
+
+    const currentLevel = getCurrentApprovalLevelFromStatus(existing.status);
+    if (!currentLevel) {
+      throw new ApiError(400, `Product request in status "${existing.status}" cannot be ${actionErrorVerb}.`);
+    }
+
+    if (!canUserActAtLevel(user.role, existing.status)) {
+      throw new ApiError(
+        403,
+        `Your role (${user.role}) cannot ${actionVerb} requests at stage ${existing.status}.`,
+      );
+    }
+
+    if (existing.created_by_id === user.id && user.role !== ROLES.SUPER_ADMIN) {
+      throw new ApiError(403, `You cannot ${actionVerb} your own product request.`);
+    }
+
+    const cleanRemarks = String(remarks || '').trim();
+    const resolvedLevel = nextApprovalLevel === 'KEEP_CURRENT' ? currentLevel : nextApprovalLevel;
+
+    const updated = await productRequestRepository.update(id, {
+      status: nextStatus,
+      current_approval_level: resolvedLevel,
+      ...updateFields,
+    });
+
+    await Promise.all([
+      prisma.approvalLog.create({
+        data: {
+          entity_type: 'product_request',
+          entity_id: id,
+          action: approvalAction,
+          from_status: existing.status,
+          to_status: nextStatus,
+          performed_by_id: user.id,
+          remarks: cleanRemarks,
+        },
+      }),
+      prisma.auditLog.create({
+        data: {
+          entity_type: 'product_request',
+          entity_id: id,
+          action: auditAction,
+          from_status: existing.status,
+          to_status: nextStatus,
+          performed_by_id: user.id,
+          remarks: auditRemarks(existing, cleanRemarks),
+          ip_address: req?.ip || null,
+          user_agent: req?.headers?.['user-agent'] || null,
+        },
+      }),
+      ...(existing.created_by_id
+        ? [
+            notificationService
+              .createNotification(
+                existing.created_by_id,
+                notificationType,
+                notificationTitle,
+                notificationMessage(existing, cleanRemarks),
+                'product_request',
+                id,
+              )
+              .catch(() => {}),
+          ]
+        : []),
     ]);
 
     return formatRecord(updated);
   }
 
   async rejectProductRequest(id, rejectionReason, user, req = null) {
-    const existing = await productRequestRepository.findById(id);
-    if (!existing || existing.deleted_at) {
-      throw new ApiError(404, 'Product request not found.');
-    }
-
-    const currentLevel = getCurrentApprovalLevelFromStatus(existing.status);
-    if (!currentLevel) {
-      throw new ApiError(400, `Product request in status "${existing.status}" cannot be rejected.`);
-    }
-
-    if (!canUserActAtLevel(user.role, existing.status)) {
-      throw new ApiError(
-        403,
-        `Your role (${user.role}) cannot reject requests at stage ${existing.status}.`,
-      );
-    }
-
-    const updated = await productRequestRepository.update(id, {
-      status: PRODUCT_REQUEST_STATUS.REJECTED,
-      current_approval_level: null,
-      rejection_reason: rejectionReason.trim(),
-      rejected_by_id: user.id,
-      rejected_at: new Date(),
+    const cleanReason = String(rejectionReason || '').trim();
+    return this._applyDecisionWithReason(id, user, req, {
+      actionVerb: 'reject',
+      actionErrorVerb: 'rejected',
+      nextStatus: PRODUCT_REQUEST_STATUS.REJECTED,
+      updateFields: {
+        rejection_reason: cleanReason,
+        rejected_by_id: user.id,
+        rejected_at: new Date(),
+      },
+      approvalAction: 'REJECTED',
+      auditAction: 'rejected',
+      remarks: cleanReason,
+      auditRemarks: (existing, r) => `Product request ${existing.request_number} rejected: ${r}`,
+      notificationType: 'PRODUCT_REQUEST_REJECTED',
+      notificationTitle: 'Product Request Rejected',
+      notificationMessage: (existing, r) => `${existing.request_number} was rejected: ${r}`,
     });
-
-    await Promise.all([
-      prisma.approvalLog.create({
-        data: {
-          entity_type: 'product_request',
-          entity_id: id,
-          action: 'REJECTED',
-          from_status: existing.status,
-          to_status: PRODUCT_REQUEST_STATUS.REJECTED,
-          performed_by_id: user.id,
-          remarks: rejectionReason.trim(),
-        },
-      }),
-      prisma.auditLog.create({
-        data: {
-          entity_type: 'product_request',
-          entity_id: id,
-          action: 'rejected',
-          from_status: existing.status,
-          to_status: PRODUCT_REQUEST_STATUS.REJECTED,
-          performed_by_id: user.id,
-          remarks: `Product request ${existing.request_number} rejected: ${rejectionReason.trim()}`,
-          ip_address: req?.ip || null,
-          user_agent: req?.headers?.['user-agent'] || null,
-        },
-      }),
-      ...(existing.created_by_id
-        ? [
-            notificationService
-              .createNotification(
-                existing.created_by_id,
-                'PRODUCT_REQUEST_REJECTED',
-                'Product Request Rejected',
-                `${existing.request_number} was rejected: ${rejectionReason.trim()}`,
-                'product_request',
-                id,
-              )
-              .catch(() => {}),
-          ]
-        : []),
-    ]);
-
-    return formatRecord(updated);
   }
 
   async requestClarification(id, remarks, user, req = null) {
-    const existing = await productRequestRepository.findById(id);
-    if (!existing || existing.deleted_at) {
-      throw new ApiError(404, 'Product request not found.');
-    }
-
-    const currentLevel = getCurrentApprovalLevelFromStatus(existing.status);
-    if (!currentLevel) {
-      throw new ApiError(
-        400,
-        `Clarification can only be requested for pending approvals (current status: ${existing.status}).`,
-      );
-    }
-
-    if (!canUserActAtLevel(user.role, existing.status)) {
-      throw new ApiError(
-        403,
-        `Your role (${user.role}) cannot request clarification at stage ${existing.status}.`,
-      );
-    }
-
-    const updated = await productRequestRepository.update(id, {
-      status: PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED,
-      current_approval_level: null,
-      clarification_remarks: remarks.trim(),
+    const cleanRemarks = String(remarks || '').trim();
+    return this._applyDecisionWithReason(id, user, req, {
+      actionVerb: 'request clarification on',
+      actionErrorVerb: 'returned for clarification',
+      nextStatus: PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED,
+      updateFields: {
+        clarification_remarks: cleanRemarks,
+      },
+      approvalAction: 'CLARIFICATION_REQUESTED',
+      auditAction: 'clarification_requested',
+      remarks: cleanRemarks,
+      auditRemarks: (existing, r) => `Clarification requested on ${existing.request_number}: ${r}`,
+      notificationType: 'PRODUCT_REQUEST_CLARIFICATION',
+      notificationTitle: 'Clarification Requested',
+      notificationMessage: (existing, r) => `${existing.request_number} requires clarification: ${r}`,
     });
+  }
 
-    await Promise.all([
-      prisma.approvalLog.create({
-        data: {
-          entity_type: 'product_request',
-          entity_id: id,
-          action: 'CLARIFICATION_REQUESTED',
-          from_status: existing.status,
-          to_status: PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED,
-          performed_by_id: user.id,
-          remarks: remarks.trim(),
-        },
-      }),
-      prisma.auditLog.create({
-        data: {
-          entity_type: 'product_request',
-          entity_id: id,
-          action: 'clarification_requested',
-          from_status: existing.status,
-          to_status: PRODUCT_REQUEST_STATUS.CLARIFICATION_REQUIRED,
-          performed_by_id: user.id,
-          remarks: `Clarification requested on ${existing.request_number}: ${remarks.trim()}`,
-          ip_address: req?.ip || null,
-          user_agent: req?.headers?.['user-agent'] || null,
-        },
-      }),
-      ...(existing.created_by_id
-        ? [
-            notificationService
-              .createNotification(
-                existing.created_by_id,
-                'PRODUCT_REQUEST_CLARIFICATION',
-                'Clarification Requested',
-                `${existing.request_number} requires clarification: ${remarks.trim()}`,
-                'product_request',
-                id,
-              )
-              .catch(() => {}),
-          ]
-        : []),
-    ]);
+  async holdProductRequest(id, reason, user, req = null) {
+    const cleanReason = String(reason || '').trim();
+    return this._applyDecisionWithReason(id, user, req, {
+      actionVerb: 'place on hold',
+      actionErrorVerb: 'placed on hold',
+      nextStatus: PRODUCT_REQUEST_STATUS.ON_HOLD,
+      nextApprovalLevel: 'KEEP_CURRENT',
+      updateFields: {
+        clarification_remarks: cleanReason,
+      },
+      approvalAction: 'ON_HOLD',
+      auditAction: 'on_hold',
+      remarks: cleanReason,
+      auditRemarks: (existing, r) => `Product request ${existing.request_number} placed on hold: ${r}`,
+      notificationType: 'PRODUCT_REQUEST_ON_HOLD',
+      notificationTitle: 'Product Request On Hold',
+      notificationMessage: (existing, r) => `${existing.request_number} was placed on hold: ${r}`,
+    });
+  }
 
-    return formatRecord(updated);
+  async blockProductRequest(id, reason, user, req = null) {
+    const cleanReason = String(reason || '').trim();
+    return this._applyDecisionWithReason(id, user, req, {
+      actionVerb: 'block',
+      actionErrorVerb: 'blocked',
+      nextStatus: PRODUCT_REQUEST_STATUS.BLOCKED,
+      updateFields: {
+        rejection_reason: cleanReason,
+        rejected_by_id: user.id,
+        rejected_at: new Date(),
+      },
+      approvalAction: 'BLOCKED',
+      auditAction: 'blocked',
+      remarks: cleanReason,
+      auditRemarks: (existing, r) => `Product request ${existing.request_number} blocked: ${r}`,
+      notificationType: 'PRODUCT_REQUEST_BLOCKED',
+      notificationTitle: 'Product Request Blocked',
+      notificationMessage: (existing, r) => `${existing.request_number} was blocked: ${r}`,
+    });
   }
 }
 

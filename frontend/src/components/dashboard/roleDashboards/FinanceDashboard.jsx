@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  AlertTriangle,
+  Bell,
   CheckCircle2,
   Clock3,
+  FileText,
+  GitCompare,
+  PackagePlus,
   RefreshCw,
   Users,
   Wallet,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import {
   Bar,
   BarChart,
@@ -21,6 +25,7 @@ import {
 } from "recharts";
 
 import { useAuth } from "../../../context/AuthContext";
+import { VENDOR_CHANGED_EVENT } from "../../../services/vendorService";
 import {
   DATE_PRESETS,
   getFinanceHeadDashboard,
@@ -238,9 +243,28 @@ const FinanceDashboard = () => {
     loadDashboard();
   }, [loadDashboard]);
 
+  useEffect(() => {
+    const syncDashboard = () => loadDashboard({ refresh: true });
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncDashboard();
+    };
+    window.addEventListener(VENDOR_CHANGED_EVENT, syncDashboard);
+    window.addEventListener("focus", syncDashboard);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(VENDOR_CHANGED_EVENT, syncDashboard);
+      window.removeEventListener("focus", syncDashboard);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [loadDashboard]);
+
   const vendorReview = data?.summary?.vendorReview ?? {};
   const payments = data?.summary?.payments ?? {};
   const employees = data?.summary?.employees ?? {};
+  const productRequests = data?.summary?.productRequests ?? {};
+  const threeWayMatching = data?.summary?.threeWayMatching ?? {};
+  const invoices = data?.summary?.invoices ?? {};
+  const recentNotifications = Array.isArray(data?.recentNotifications) ? data.recentNotifications : [];
   const vendorDistribution = Array.isArray(
     data?.charts?.vendorReviewStatusDistribution,
   )
@@ -332,14 +356,65 @@ const FinanceDashboard = () => {
         </section>
       ) : null}
 
-      {/* Top 3 Hero Cards (Pure DB Data) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6">
+      {/* Primary Finance Metrics (Pure DB Data) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 lg:gap-6">
         <StatCard
           variant="hero"
-          title="High-Value Awaiting Approval"
-          value={formatCurrency(payments.awaitingAmount)}
-          change={`${formatCompact(payments.awaitingApproval)} pending`}
-          subtitle="Payments at or above Finance Head review threshold"
+          title="Pending Vendor Reviews"
+          value={formatCompact(vendorReview.pending)}
+          change={`${formatCompact(vendorReview.approved)} active`}
+          subtitle="Vendors awaiting Finance Head verification"
+          actionLink="/finance-head/vendors?status=pending"
+          actionText="Review pending vendors"
+        />
+
+        <StatCard
+          variant="hero"
+          title="Pending Payment Approvals"
+          value={formatCompact(payments.pendingPaymentApprovals ?? payments.awaitingApproval)}
+          change={formatCurrency(payments.awaitingAmount)}
+          subtitle="High-value payments awaiting Finance Head review"
+          actionLink="/approvals"
+          actionText="Open payment approvals"
+        />
+
+        <StatCard
+          title="Pending Three-Way Matching"
+          value={formatCompact(threeWayMatching.pendingReview)}
+          icon={GitCompare}
+          subtitle={`${formatCompact(threeWayMatching.unmatched)} unmatched`}
+          actionText="Review matching queue"
+          actionLink="/three-way-matching"
+        />
+
+        <StatCard
+          title="Approved Payments"
+          value={formatCompact(payments.approvedCount)}
+          icon={CheckCircle2}
+          subtitle={`Cleared value: ${formatCurrency(payments.approvedAmountInPeriod)}`}
+          actionText="View payment ledger"
+          actionLink="/payments"
+        />
+      </div>
+
+      {/* Finance Queue Overview Row */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 lg:gap-6">
+        <StatCard
+          title="Pending Product Request Approvals"
+          value={formatCompact(productRequests.pendingApproval)}
+          icon={PackagePlus}
+          subtitle="Assigned at Finance Head stage"
+          actionText="View Product Requests"
+          actionLink="/product-requests?status=PENDING_FINANCE_HEAD"
+        />
+
+        <StatCard
+          title="Pending Invoice Approvals"
+          value={formatCompact(invoices.awaitingApproval)}
+          icon={FileText}
+          subtitle="At Finance Head approval threshold"
+          actionText="Audit Logs"
+          actionLink="/audit-logs"
         />
 
         <StatCard
@@ -347,7 +422,7 @@ const FinanceDashboard = () => {
           value={formatCompact(vendorReview.approved)}
           icon={Users}
           actionText="Currently active in system"
-          actionLink="/vendors?status=approved"
+          actionLink="/finance-head/vendors?status=approved"
         />
 
         <StatCard
@@ -468,6 +543,72 @@ const FinanceDashboard = () => {
           </dl>
         </section>
       </div>
+
+      {/* Recent Finance Notifications */}
+      <section className="rounded-[24px] border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
+              <Bell size={18} className="text-[#0090B8]" />
+              Recent Finance Notifications
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Latest workflow, vendor review, matching, and payment alerts from the database.
+            </p>
+          </div>
+          <Link
+            to="/notifications"
+            className="text-xs font-bold text-[#0090B8] hover:underline"
+          >
+            View all notifications
+          </Link>
+        </div>
+
+        {recentNotifications.length > 0 ? (
+          <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {recentNotifications.map((item) => {
+              const targetUrl =
+                item.entityType === "product_request" && item.entityId
+                  ? `/product-requests?id=${item.entityId}`
+                  : item.entityType === "vendor"
+                    ? "/finance-head/vendors"
+                    : item.entityType === "payment" && item.entityId
+                      ? `/payments?id=${item.entityId}`
+                      : "/notifications";
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 line-clamp-1 text-xs text-slate-500 dark:text-slate-400">
+                      {item.message}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="text-[11px] text-slate-400">
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString("en-IN") : ""}
+                    </span>
+                    <Link
+                      to={targetUrl}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold text-[#0090B8] hover:bg-sky-50 dark:hover:bg-slate-800"
+                    >
+                      Open
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="mt-4">
+            <EmptyPanel message="No recent notifications found" />
+          </div>
+        )}
+      </section>
     </div>
   );
 };

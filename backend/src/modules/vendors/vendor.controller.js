@@ -80,7 +80,7 @@ class VendorController {
   });
 
   unblockVendor = asyncHandler(async (req, res) => {
-    const vendor = await vendorService.unblockVendor(req.params.id, req.user, req.body?.remarks);
+    const vendor = await vendorService.unblockVendor(req.params.id, req.user, req.body?.remarks || req.body?.reason);
     res.status(200).json({ success: true, message: VENDOR_MESSAGES.UNBLOCKED, data: vendor });
   });
 

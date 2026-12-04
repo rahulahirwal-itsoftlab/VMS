@@ -6,7 +6,9 @@ import {
   CreditCard,
   Calendar,
 } from "lucide-react";
+import StatusBadge from "../../components/common/StatusBadge";
 import VendorDocumentsPanel from "../../components/vendors/VendorDocumentsPanel";
+import { getVendorBadgeStatus } from "../../services/vendorService";
 
 const Row = ({ label, value }) => (
   <div>
@@ -79,7 +81,10 @@ const VendorDetails = ({ vendor, onClose }) => {
 
               <Row label="Vendor Type" value={vendor.vendorType} />
 
-              <Row label="Status" value={vendor.status} />
+              <div>
+                <p className="text-xs uppercase tracking-wide text-slate-500">Status</p>
+                <div className="mt-1"><StatusBadge status={getVendorBadgeStatus(vendor)} /></div>
+              </div>
 
               <Row label="Approval Status" value={vendor.approvalStatus} />
 

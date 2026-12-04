@@ -254,7 +254,6 @@ const PaymentCreate = () => {
         await loadInvoices();
         setFormData((prev) => ({ ...prev, paymentMethod: "", referenceNo: "", notes: "" }));
       } else {
-        await loadStats();
         navigate("/payments");
       }
     } catch (err) {

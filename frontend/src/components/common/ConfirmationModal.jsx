@@ -33,20 +33,31 @@ const ConfirmationModal = ({
 }) => {
   const dialogRef = useRef(null);
   const cancelButtonRef = useRef(null);
+  const onCancelRef = useRef(onCancel);
+  const loadingRef = useRef(loading);
   const styles = variantClasses[variant] || variantClasses.default;
+
+  useEffect(() => {
+    onCancelRef.current = onCancel;
+  }, [onCancel]);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
 
   useEffect(() => {
     if (!open) return undefined;
 
     const previousActiveElement = document.activeElement;
     const focusTimer = window.setTimeout(() => {
-      cancelButtonRef.current?.focus();
+      if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+        cancelButtonRef.current?.focus();
+      }
     }, 0);
 
     const handleKeyDown = (event) => {
-      if (event.key === "Escape" && !loading) {
-        onCancel?.();
-        return;
+      if (event.key === "Escape" && !loadingRef.current) {
+        onCancelRef.current?.();
       }
     };
 
@@ -59,7 +70,7 @@ const ConfirmationModal = ({
       document.body.style.overflow = "";
       previousActiveElement?.focus?.();
     };
-  }, [loading, onCancel, open]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -79,9 +90,9 @@ const ConfirmationModal = ({
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel || title}
-        className="relative z-10 w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl transition-all scale-in-95 duration-200"
+        className="relative z-10 flex max-h-[90vh] w-full max-w-lg min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl transition-all scale-in-95 duration-200"
       >
-        <div className="p-4 sm:p-7">
+        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-7">
           <div className="flex items-start gap-3 sm:gap-4">
             <div className={`flex h-10 w-10 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-2xl ${styles.iconBg}`}>
               <AlertTriangle className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
@@ -111,7 +122,7 @@ const ConfirmationModal = ({
             </div>
           </div>
 
-          {children && <div className="mt-4 sm:mt-5">{children}</div>}
+          {children && <div className="mt-4 sm:mt-5 min-w-0">{children}</div>}
         </div>
 
         <div className="flex flex-col-reverse gap-2 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-900/60 px-4 py-3 sm:px-6 sm:py-4 sm:flex-row sm:justify-end">

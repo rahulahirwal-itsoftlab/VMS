@@ -244,6 +244,37 @@ const requireVendorApprovalReadiness = (vendor) => {
   }
 };
 
+const attachVendorLastReviewAction = async (vendors = []) => {
+  const blockedIds = vendors
+    .filter((vendor) => canonicalVendorStatus(vendor.status) === VENDOR_STATUS.BLOCKED && vendor.id)
+    .map((vendor) => vendor.id);
+
+  if (!blockedIds.length || typeof prisma.approvalLog?.findMany !== 'function') {
+    return new Map();
+  }
+
+  try {
+    const logs = await prisma.approvalLog.findMany({
+      where: {
+        entity_type: 'vendor',
+        entity_id: { in: blockedIds },
+        action: { in: [VENDOR_REVIEW_ACTION.HOLD, VENDOR_REVIEW_ACTION.BLOCK] },
+      },
+      orderBy: { created_at: 'desc' },
+      select: { entity_id: true, action: true },
+    });
+    const actionMap = new Map();
+    for (const entry of logs) {
+      if (!actionMap.has(entry.entity_id)) {
+        actionMap.set(entry.entity_id, entry.action);
+      }
+    }
+    return actionMap;
+  } catch {
+    return new Map();
+  }
+};
+
 const requireVendorReviewInputs = (reviewAction, body = {}) => {
   const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
   const correctiveAction = typeof body.correctiveAction === 'string' ? body.correctiveAction.trim() : '';
@@ -481,10 +512,13 @@ class VendorService {
       prisma.vendor.count({ where: { deleted_at: null, status: VENDOR_STATUS.BLOCKED } }),
     ]);
 
+    const lastActionMap = await attachVendorLastReviewAction(result.vendors || []);
+
     return {
       ...result,
       vendors: (result.vendors || []).map((vendor) => ({
         ...vendor,
+        lastReviewAction: lastActionMap.get(vendor.id) || null,
         approvalReadiness: getVendorApprovalReadiness(vendor),
         pendingChangeSummary: vendor.pending_changes || null,
       })),
@@ -503,8 +537,11 @@ class VendorService {
 
 
 
+    const lastActionMap = await attachVendorLastReviewAction([vendor]);
+
     return {
       ...vendor,
+      lastReviewAction: lastActionMap.get(vendor.id) || null,
       approvalReadiness: getVendorApprovalReadiness(vendor),
       pendingChangeSummary: vendor.pending_changes || null,
     };
@@ -521,8 +558,11 @@ class VendorService {
     }
 
     const updateData = buildPendingChangePayload(payload);
-    if (payload.status !== undefined && user.role === ROLES.FINANCE_HEAD) {
-      Object.assign(updateData, buildVendorStatusData(payload.status, user.id, new Date()));
+    if (
+      payload.status !== undefined &&
+      canonicalVendorStatus(payload.status) !== canonicalVendorStatus(vendor.status)
+    ) {
+      throw new ApiError(409, 'Vendor status transitions must use the dedicated review workflow actions.');
     }
 
     try {
@@ -640,8 +680,9 @@ class VendorService {
     const nextStatus = canonicalVendorStatus(status);
     const currentStatus = canonicalVendorStatus(vendor.status);
 
-    const isPendingChangeApproval = Boolean(vendor.pending_changes) && nextStatus === VENDOR_STATUS.ACTIVE;
-    const isPendingChangeRejection = Boolean(vendor.pending_changes) && nextStatus === VENDOR_STATUS.INACTIVE;
+    const hasActivePendingChanges = isVendorApprovedAndActive(vendor) && Boolean(vendor.pending_changes);
+    const isPendingChangeApproval = hasActivePendingChanges && nextStatus === VENDOR_STATUS.ACTIVE;
+    const isPendingChangeRejection = hasActivePendingChanges && nextStatus === VENDOR_STATUS.INACTIVE;
 
     if (!isPendingChangeApproval && !isPendingChangeRejection && !canTransitionVendorReviewStatus(currentStatus, nextStatus)) {
       throw new ApiError(409, `Vendor cannot transition from ${vendor.status} to ${status}.`);
@@ -670,15 +711,17 @@ class VendorService {
       try {
         requireVendorApprovalReadiness(vendor);
       } catch (error) {
-        const readiness = getVendorApprovalReadiness(vendor);
-        await prisma.vendor.update({
-          where: { id },
-          data: {
-            approval_status: VENDOR_APPROVAL_STATUS.PENDING_INFORMATION,
-            approval_remarks: readiness.reasons.join(' | '),
-            pending_change_status: vendor.pending_changes ? VENDOR_PENDING_CHANGE_STATUS.CHANGES_REQUESTED : vendor.pending_change_status,
-          },
-        });
+        if (currentStatus === VENDOR_STATUS.PENDING || isPendingChangeApproval) {
+          const readiness = getVendorApprovalReadiness(vendor);
+          await prisma.vendor.update({
+            where: { id },
+            data: {
+              approval_status: isPendingChangeApproval ? vendor.approval_status : VENDOR_APPROVAL_STATUS.PENDING_INFORMATION,
+              approval_remarks: readiness.reasons.join(' | '),
+              pending_change_status: vendor.pending_changes ? VENDOR_PENDING_CHANGE_STATUS.CHANGES_REQUESTED : vendor.pending_change_status,
+            },
+          });
+        }
         throw error;
       }
     }
@@ -758,7 +801,7 @@ class VendorService {
     });
 
     const actorName = `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.role;
-    notificationService.notifyVendorStatusChange(updatedVendor, nextStatus, actorName).catch(() => {});
+    notificationService.notifyVendorStatusChange(updatedVendor, nextStatus, actorName, reviewAction).catch(() => {});
 
     return updatedVendor;
   }
@@ -984,6 +1027,13 @@ class VendorService {
     if (vendor.status !== VENDOR_STATUS.BLOCKED) {
       throw new ApiError(400, 'Only blocked vendors can be unblocked.');
     }
+
+    const lastActionMap = await attachVendorLastReviewAction([vendor]);
+    if (lastActionMap.get(vendor.id) === VENDOR_REVIEW_ACTION.HOLD) {
+      throw new ApiError(409, 'On-hold vendors must be returned to pending review before approval.');
+    }
+
+    requireVendorApprovalReadiness(vendor);
 
     const now = new Date();
     const updatedVendor = await vendorRepository.transaction(async (tx) => {

@@ -9,6 +9,7 @@ import {
   Eye,
   FileText,
   Inbox,
+  PackagePlus,
   RefreshCw,
   Trash2,
   User,
@@ -37,6 +38,7 @@ const getNotificationIcon = (notification) => {
 
   if (entityType === "invoice") return FileText;
   if (entityType === "payment") return CreditCard;
+  if (entityType === "product_request") return PackagePlus;
   if (entityType === "user" || type.startsWith("user_")) return User;
   return Bell;
 };
@@ -230,6 +232,7 @@ const NotificationsList = () => {
               }}
               options={[
                 { value: "all", label: "All modules" },
+                { value: "product_request", label: "Product Requests" },
                 { value: "vendor", label: "Vendors" },
                 { value: "purchase_order", label: "Purchase Orders" },
                 { value: "invoice", label: "Invoices" },
@@ -353,6 +356,18 @@ const NotificationsList = () => {
                           >
                             <Eye size={14} />
                             View Payment Request
+                          </Link>
+                        )}
+
+                      {String(notification.entityType || "").toLowerCase() === "product_request" &&
+                        (notification.entityId || notification.referenceId) && (
+                          <Link
+                            to={`/product-requests?id=${notification.entityId || notification.referenceId}`}
+                            onClick={() => handleMarkRead(notification)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-700"
+                          >
+                            <Eye size={14} />
+                            View Product Request
                           </Link>
                         )}
 

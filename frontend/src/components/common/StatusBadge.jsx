@@ -29,6 +29,8 @@ const normalizeStatus = (status = "") => {
     unpaid: "Unpaid",
     partially_paid: "Partially Paid",
     clarification_required: "Clarification Required",
+    on_hold: "On Hold",
+    pr_blocked: "Blocked",
     partially_ordered: "Partially Ordered",
     po_created: "PO Created",
     pending_approval: "Pending Approval",
@@ -125,6 +127,16 @@ const statusConfig = {
     badgeClass: "badge-warning",
     dotClass: "bg-amber-500",
     icon: AlertCircle,
+  },
+  "On Hold": {
+    badgeClass: "badge-warning",
+    dotClass: "bg-amber-500",
+    icon: Clock,
+  },
+  Blocked: {
+    badgeClass: "badge-danger",
+    dotClass: "bg-red-500",
+    icon: Ban,
   },
   "Partially Ordered": {
     badgeClass: "badge-info",

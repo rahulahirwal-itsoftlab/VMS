@@ -21,6 +21,7 @@ const approvalInclude = {
       line_items: true,
       status: true,
       paid_amount: true,
+      created_by_id: true,
     },
   },
   purchase_order: { select: { id: true, po_number: true, order_date: true, amount: true, line_items: true } },
@@ -192,7 +193,7 @@ class PaymentApprovalRepository {
     return client.paymentApproval.findFirst({
       where: {
         invoice_id: invoiceId,
-        status: 'PENDING',
+        status: { in: ['PENDING', 'ON_HOLD'] },
       },
       orderBy: { requested_at: 'desc' },
     });

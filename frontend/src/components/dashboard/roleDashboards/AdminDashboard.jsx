@@ -1,7 +1,7 @@
 import DashboardOverview from "./DashboardOverview";
 
 const AdminDashboard = () => {
-  return <DashboardOverview />;
+  return <DashboardOverview showSystemUsers={false} showTrendCharts={false} />;
 };
 
 export default AdminDashboard;

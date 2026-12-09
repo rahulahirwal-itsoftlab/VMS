@@ -51,7 +51,7 @@ export const navigation = [
         icon: PackagePlus,
         path: "/product-requests",
         permission: PERMISSIONS.VIEW_PRODUCT_REQUESTS,
-        allowedRoles: [ROLES.MANAGER, ROLES.FINANCE_HEAD],
+        allowedRoles: [ROLES.MANAGER],
       },
 
       {
@@ -66,8 +66,8 @@ export const navigation = [
         title: "Receipt Documents",
         icon: ClipboardCheck,
         path: "/receipt-documents",
-        permission: PERMISSIONS.VIEW_THREE_WAY_MATCHING,
-        allowedRoles: [ROLES.CASE_MANAGER],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
+        allowedRoles: [ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN, ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD],
       },
 
       {
@@ -156,12 +156,7 @@ export const navigation = [
 
           ROLES.SUPER_ADMIN,
 
-          ROLES.MANAGER,
-
-          ROLES.TEAM_LEAD,
-
           ROLES.CASE_MANAGER,
-
 
         ],
 
@@ -207,7 +202,7 @@ export const navigation = [
         icon: Users,
         path: "/users",
         permission: PERMISSIONS.MANAGE_USERS,
-        allowedRoles: [ROLES.SUPER_ADMIN, ROLES.FINANCE_HEAD],
+        allowedRoles: [ROLES.SUPER_ADMIN],
       },
     ],
   },

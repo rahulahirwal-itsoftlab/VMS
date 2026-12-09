@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react"; import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
 const MENU_GAP = 6;
@@ -19,7 +19,7 @@ const FilterSelect = ({
   disabled = false,
   className = "",
   menuClassName = "",
-  ariaLabel,
+  ariaLabel, emptyMessage = "No options available",
 }) => {
   const id = useId();
   const buttonRef = useRef(null);
@@ -36,10 +36,11 @@ const FilterSelect = ({
     if (!rect) return;
     const viewportPadding = 12;
     const width = Math.max(rect.width, 192);
-    const maxLeft = window.innerWidth - width - viewportPadding;
+    const maxLeft = window.innerWidth - width - viewportPadding; const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - viewportPadding - MENU_GAP); const spaceAbove = Math.max(0, rect.top - viewportPadding - MENU_GAP); const openUp = spaceBelow < 200 && spaceAbove > spaceBelow;
     setMenuStyle({
       left: Math.max(viewportPadding, Math.min(rect.left, maxLeft)),
-      top: Math.min(rect.bottom + MENU_GAP, window.innerHeight - viewportPadding),
+
+      ...(openUp ? { bottom: Math.max(viewportPadding, window.innerHeight - rect.top + MENU_GAP), maxHeight: Math.max(120, Math.min(256, spaceAbove)) } : { top: Math.max(viewportPadding, Math.min(rect.bottom + MENU_GAP, window.innerHeight - viewportPadding - 120)), maxHeight: Math.max(120, Math.min(256, spaceBelow)) }),
       width,
     });
   };
@@ -154,7 +155,7 @@ const FilterSelect = ({
         />
       </button>
 
-      {open && (
+      {open && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
           role="listbox"
@@ -162,7 +163,7 @@ const FilterSelect = ({
           className={`fixed z-[1000] max-h-64 overflow-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-950/10 outline-none dark:border-slate-800 dark:bg-slate-950 dark:shadow-slate-950/60 ${menuClassName}`}
           style={menuStyle}
         >
-          {normalizedOptions.map((option, index) => {
+          {normalizedOptions.length === 0 ? (<div className="px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400">{emptyMessage}</div>) : normalizedOptions.map((option, index) => {
             const selected = option.value === value;
             const active = index === activeIndex;
             return (
@@ -186,7 +187,7 @@ const FilterSelect = ({
               </button>
             );
           })}
-        </div>
+        </div>, document.body
       )}
     </div>
   );

@@ -30,7 +30,7 @@ const WarehouseMaster = () => {
   const [warehouses, setWarehouses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(() => (canManage ? "" : "ACTIVE"));
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 

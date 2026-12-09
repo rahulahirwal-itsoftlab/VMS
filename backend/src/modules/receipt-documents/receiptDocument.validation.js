@@ -29,6 +29,8 @@ export const receiptItemInputSchema = z.object({
   received_quantity: nonNegativeNumber,
   accepted_quantity: nonNegativeNumber.default(0),
   rejected_quantity: nonNegativeNumber.default(0),
+  damaged_quantity: nonNegativeNumber.default(0),
+  defective_quantity: nonNegativeNumber.default(0),
   unit_price: nonNegativeNumber.default(0),
   gst_amount: nonNegativeNumber.default(0),
   item_condition: z.enum(GOODS_CONDITION_LIST).default('GOOD_CONDITION'),
@@ -38,10 +40,7 @@ export const receiptItemInputSchema = z.object({
 
 export const createReceiptDocumentSchema = z.object({
   purchaseOrderId: z.string().uuid('Valid Purchase Order ID is required'),
-  warehouseId: z.preprocess(
-    (v) => (v === '' || v === null || v === undefined ? undefined : String(v)),
-    z.string().uuid('Valid Warehouse ID is required').optional(),
-  ),
+  warehouseId: z.string().uuid('Valid Receiving Warehouse is required'),
   receiptDate: z.string().optional(),
   deliveryDate: z.string().optional(),
   receivedBy: optionalTrimmedString(255),
@@ -62,6 +61,7 @@ export const createReceiptDocumentSchema = z.object({
 
 export const updateReceiptDocumentSchema = createReceiptDocumentSchema.partial({
   purchaseOrderId: true,
+  warehouseId: true,
   items: true,
 });
 
@@ -87,6 +87,8 @@ export const verifyApproveReceiptSchema = z.object({
         item_name: optionalTrimmedString(255),
         accepted_quantity: nonNegativeNumber,
         rejected_quantity: nonNegativeNumber.default(0),
+        damaged_quantity: nonNegativeNumber.default(0),
+        defective_quantity: nonNegativeNumber.default(0),
         item_condition: z.enum(GOODS_CONDITION_LIST).optional(),
         inspection_remarks: optionalTrimmedString(1000),
       }),
@@ -101,6 +103,11 @@ export const verifyRejectReceiptSchema = z.object({
 
 export const verifyReturnReceiptSchema = z.object({
   reason: z.string().trim().min(3, 'Return reason must be at least 3 characters').max(2000),
+  remarks: optionalTrimmedString(2000),
+});
+
+export const verifyHoldReceiptSchema = z.object({
+  reason: z.string().trim().min(3, 'Hold reason must be at least 3 characters').max(2000),
   remarks: optionalTrimmedString(2000),
 });
 

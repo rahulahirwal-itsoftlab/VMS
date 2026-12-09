@@ -14,12 +14,18 @@ const mapInvoice = (invoice) => {
   const match = invoice.three_way_matches?.[0] || invoice.matching || null;
   const grnSnap = match?.grn_snapshot || match?.grnSnapshot;
   const dcSnap = match?.delivery_challan_snapshot || match?.deliveryChallanSnapshot;
-  const directGrn = invoice.grn || invoice.goodsReceiptNote || purchaseOrder?.grns?.[0];
+  const rawTaxObj = safeObject(invoice.tax_summary);
+  const linkedGrnId = invoice.grn?.id || invoice.goodsReceiptNote?.id || match?.grn_id || rawTaxObj.grnId || null;
+  const directGrn =
+    invoice.grn ||
+    invoice.goodsReceiptNote ||
+    (linkedGrnId ? purchaseOrder?.grns?.find((g) => g.id === linkedGrnId) : null) ||
+    purchaseOrder?.grns?.[0];
   const directDc = invoice.deliveryChallan || purchaseOrder?.delivery_challans?.[0];
   const approvedApproval = invoice.payment_approvals?.[0];
 
-  const grnNum = grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || "N/A";
-  const grnDt = grnSnap?.receivedDate || directGrn?.received_date || directGrn?.created_at || null;
+  const grnNum = grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || rawTaxObj.grnNumber || "N/A";
+  const grnDt = grnSnap?.receivedDate || directGrn?.receipt_date || directGrn?.received_date || directGrn?.created_at || null;
   const dcNum = dcSnap?.deliveryChallanNumber || dcSnap?.delivery_challan_number || directDc?.delivery_challan_number || "N/A";
   const dcDt = dcSnap?.deliveryDate || directDc?.delivery_date || directDc?.created_at || null;
 
@@ -48,6 +54,15 @@ const mapInvoice = (invoice) => {
     purchaseOrderId: invoice.purchase_order_id,
     poNumber: purchaseOrder?.po_number || purchaseOrder?.poNumber,
     poDate: purchaseOrder?.order_date || purchaseOrder?.po_date || purchaseOrder?.poDate || purchaseOrder?.created_at,
+    department: first(
+      invoice.department,
+      purchaseOrder?.department,
+      purchaseOrder?.product_request?.department,
+      purchaseOrder?.quotation_comparison?.department,
+      rawTaxObj.department,
+      null,
+    ),
+    grnId: directGrn?.id || linkedGrnId || null,
     grnNumber: grnNum,
     grnDate: grnDt,
     deliveryChallanNumber: dcNum,
@@ -117,7 +132,8 @@ const mapInvoice = (invoice) => {
     paymentApprovalStatus: approvedApproval?.status || (invoice.status === "APPROVED" ? "APPROVED" : "PENDING"),
     approvedAmount: Number(approvedApproval?.amount || invoiceTotal),
     dueDate: invoice.due_date,
-  description: invoice.description,
+  description: first(invoice.description, rawTaxObj.description, ""),
+  remarks: first(invoice.remarks, rawTaxObj.remarks, ""),
   createdAt: invoice.created_at,
   updatedAt: invoice.updated_at,
   createdById: invoice.created_by?.id || null,
@@ -135,8 +151,19 @@ const mapInvoice = (invoice) => {
   ocrStatus: invoice.ocr_status,
   ocrConfidence: invoice.ocr_confidence,
   ocrExtractedData: invoice.ocr_extracted_data,
+  ocrDocumentId: first(
+    invoice.ocr_document_id,
+    ocrStoredData.documentId,
+    ocrStoredData.ocrDocumentId,
+    ocrInvoiceDraft.ocrDocumentId,
+    null,
+  ),
+  ocrDraftId: first(ocrStoredData.draftId, ocrInvoiceDraft.draftId, null),
   attachments: invoice.attachments || [],
   taxSummary,
+  discount: num(first(taxSummary.discount, rawTaxObj.discount)),
+  additionalCharges: num(first(taxSummary.otherCharges, taxSummary.additionalCharges, rawTaxObj.additionalCharges, rawTaxObj.otherCharges)),
+  gstRate: num(first(taxSummary.gstRate, rawTaxObj.gstRate)),
   teamLeadApprover: invoice.team_lead_approver
     ? `${invoice.team_lead_approver.first_name || ""} ${invoice.team_lead_approver.last_name || ""}`.trim() || "-"
     : "-",
@@ -150,7 +177,7 @@ const mapInvoice = (invoice) => {
   grn: invoice.grn || invoice.goodsReceiptNote || directGrn || null,
   deliveryChallan: invoice.deliveryChallan || directDc || null,
   matching: invoice.matching || null,
-  paymentTerms: purchaseOrder?.payment_terms || purchaseOrder?.paymentTerms || ocrHeader.paymentTerms || ocrInvoiceDraft.terms?.paymentTerms,
+  paymentTerms: first(invoice.payment_terms, rawTaxObj.paymentTerms, purchaseOrder?.payment_terms, purchaseOrder?.paymentTerms, ocrHeader.paymentTerms, ocrInvoiceDraft.terms?.paymentTerms),
   deliveryAddress: purchaseOrder?.delivery_address,
   billingAddress: purchaseOrder?.billing_address,
   items: rawLineItems.map(normalizePurchaseOrderItem),
@@ -159,6 +186,7 @@ const mapInvoice = (invoice) => {
 
 const num = (value) => Number(value || 0);
 const first = (...values) => values.find((value) => value !== undefined && value !== null && value !== "");
+const isRealId = (value) => Boolean(value && String(value).trim() !== "" && value !== "null" && value !== "undefined");
 const debugInvoiceService = (...args) => {
   if (import.meta.env.DEV) console.debug(...args);
 };
@@ -261,7 +289,8 @@ const normalizeTaxSummary = (summary = {}, items = [], poAmount = 0) => {
   const igstTotal = num(first(summary.igstTotal, summary.igst_total, summary.igst));
   const totalGst = num(first(summary.totalGst, summary.total_gst, summary.gstAmount, summary.gst_amount)) ||
     cgstTotal + sgstTotal + igstTotal;
-  const otherCharges = num(first(summary.otherCharges, summary.other_charges));
+  const otherCharges = num(first(summary.otherCharges, summary.other_charges, summary.additionalCharges, summary.additional_charges));
+  const additionalCharges = otherCharges;
   const roundOff = num(first(summary.roundOff, summary.round_off));
   const grandTotal = num(first(summary.grandTotal, summary.grand_total, poAmount));
 
@@ -278,6 +307,8 @@ const normalizeTaxSummary = (summary = {}, items = [], poAmount = 0) => {
     totalTax: num(first(summary.totalTax, summary.taxTotal, summary.total_tax, totalGst)),
     taxTotal: num(first(summary.taxTotal, summary.totalTax, summary.total_tax, totalGst)),
     otherCharges,
+    additionalCharges,
+    gstRate: num(first(summary.gstRate, summary.gst_rate)),
     roundOff,
     grandTotal,
   };
@@ -381,6 +412,14 @@ const mapApprovedPurchaseOrder = (po) => {
     currency: first(po.currency, po.totals?.currency, "INR"),
     status: first(po.status, po.poStatus),
     poType: po.po_type || po.poType || null,
+    department: first(
+      po.department,
+      po.product_request?.department,
+      po.quotation_comparison?.department,
+      po.departmentName,
+      null,
+    ),
+    requester: po.product_request?.requester || po.requester || null,
     poDate: first(po.po_date, po.order_date, po.poDate, po.orderDate, po.created_at, po.createdAt),
     orderDate: first(po.order_date, po.orderDate, po.po_date, po.poDate, po.created_at, po.createdAt),
     expectedDeliveryDate: first(po.expected_delivery_date, po.expectedDeliveryDate, po.expectedDelivery, po.delivery_date),
@@ -465,7 +504,13 @@ const mapGoodsReceiptNoteForOcr = (grn) => grn ? {
   receivedBy: first(grn.receivedBy, grn.received_by, grn.receiver_name),
   deliveryChallanId: first(grn.deliveryChallanId, grn.delivery_challan_id, grn.delivery_challan?.id),
   deliveryChallanNumber: first(grn.deliveryChallanNumber, grn.delivery_challan_no, grn.delivery_challan?.delivery_challan_number),
-  totalReceivedQuantity: num(first(grn.totalReceivedQuantity, safeArray(grn.items).reduce((total, item) => total + num(first(item.received_quantity, item.receivedQuantity)), 0))),
+  receiptDate: first(grn.receiptDate, grn.receipt_date, grn.received_date, grn.created_at),
+  subtotal: toNullableNumber(first(grn.subtotal, grn.total_amount, grn.totalAmount)),
+  totalAmount: toNullableNumber(first(grn.total_amount, grn.totalAmount, grn.subtotal)),
+  totalOrderedQuantity: num(first(grn.totalOrderedQuantity, safeArray(grn.items || grn.line_items).reduce((total, item) => total + num(first(item.ordered_quantity, item.orderedQuantity, item.po_quantity)), 0))),
+  totalReceivedQuantity: num(first(grn.totalReceivedQuantity, safeArray(grn.items || grn.line_items).reduce((total, item) => total + num(first(item.received_quantity, item.receivedQuantity)), 0))),
+  totalAcceptedQuantity: num(first(grn.totalAcceptedQuantity, safeArray(grn.items || grn.line_items).reduce((total, item) => total + num(first(item.accepted_quantity, item.acceptedQuantity)), 0))),
+  totalRejectedQuantity: num(first(grn.totalRejectedQuantity, safeArray(grn.items || grn.line_items).reduce((total, item) => total + num(first(item.rejected_quantity, item.rejectedQuantity)), 0))),
   items: mapReceiptItems(grn.items || grn.line_items, "receivedQuantity"),
 } : null;
 
@@ -553,6 +598,11 @@ export const getApprovedVendorsForInvoice = async (params = {}) => {
   return (res.data.vendors || []).map(mapApprovedVendorForInvoice);
 };
 
+export const getNextInvoiceNumber = async () => {
+  const res = await api.get("/v1/invoices/next-number");
+  return res.data?.data?.invoiceNumber || res.data?.invoiceNumber || "";
+};
+
 export const createInvoice = async ({
   purchaseOrderId,
   vendorId,
@@ -563,11 +613,14 @@ export const createInvoice = async ({
   dueDate,
   amount,
   currency,
+  paymentTerms,
+  description,
   remarks,
+  saveAsDraft = false,
   invoiceFile,
   invoiceCreationMethod = "MANUAL",
   invoiceSource,
-  invoiceCategory,
+  invoiceCategory = "TAX_INVOICE",
   lineItems,
   taxSummary,
   ocrStatus,
@@ -580,6 +633,8 @@ export const createInvoice = async ({
 }) => {
   debugInvoiceService("[InvoiceService] API called: create invoice", {
     purchaseOrderId,
+    grnId,
+    saveAsDraft,
     invoiceDate,
     dueDate,
     invoiceCreationMethod,
@@ -587,57 +642,102 @@ export const createInvoice = async ({
     hasRemarks: Boolean(remarks?.trim()),
   });
   const formData = new FormData();
-  formData.append("purchaseOrderId", purchaseOrderId);
+  if (purchaseOrderId) formData.append("purchaseOrderId", purchaseOrderId);
   if (vendorId) formData.append("vendorId", vendorId);
   if (grnId) formData.append("grnId", grnId);
   if (deliveryChallanId) formData.append("deliveryChallanId", deliveryChallanId);
   if (invoiceNumber) formData.append("invoiceNumber", invoiceNumber);
+  formData.append("saveAsDraft", String(Boolean(saveAsDraft)));
   formData.append("invoiceCreationMethod", invoiceCreationMethod);
   formData.append("invoiceSource", invoiceSource || (invoiceCreationMethod === "OCR" ? "UPLOADED_PDF" : "MANUAL_ENTRY"));
-  formData.append("invoiceCategory", invoiceCategory);
+  if (invoiceCategory) formData.append("invoiceCategory", invoiceCategory);
   if (amount !== undefined && amount !== null) formData.append("amount", String(amount));
   if (currency) formData.append("currency", currency);
   if (invoiceDate) formData.append("invoiceDate", invoiceDate);
   if (dueDate) formData.append("dueDate", dueDate);
+  if (paymentTerms !== undefined && paymentTerms !== null) formData.append("paymentTerms", String(paymentTerms));
+  if (description !== undefined && description !== null) formData.append("description", String(description));
   if (Array.isArray(lineItems)) formData.append("lineItems", JSON.stringify(lineItems));
   if (taxSummary) formData.append("taxSummary", JSON.stringify(taxSummary));
   if (ocrStatus) formData.append("ocrStatus", ocrStatus);
   if (ocrConfidence !== undefined && ocrConfidence !== null) formData.append("ocrConfidence", String(ocrConfidence));
   if (ocrExtractedData) formData.append("ocrExtractedData", JSON.stringify(ocrExtractedData));
-  if (ocrDocumentId) formData.append("ocrDocumentId", ocrDocumentId);
-  if (ocrExtractionId) formData.append("ocrExtractionId", ocrExtractionId);
-  if (ocrDraftId) formData.append("ocrDraftId", ocrDraftId);
-  if (remarks) formData.append("remarks", remarks);
+  if (isRealId(ocrDocumentId)) formData.append("ocrDocumentId", ocrDocumentId);
+  if (isRealId(ocrExtractionId)) formData.append("ocrExtractionId", ocrExtractionId);
+  if (isRealId(ocrDraftId)) formData.append("ocrDraftId", ocrDraftId);
+  if (remarks !== undefined && remarks !== null) formData.append("remarks", String(remarks));
   if (invoiceFile) formData.append("invoiceFile", invoiceFile);
   supportingDocuments.forEach((file) => formData.append("supportingDocuments", file));
 
   const res = await api.post("/v1/invoices", formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
-  return mapInvoice(res.data.data);
+  const mapped = mapInvoice(res.data.data);
+  mapped.message = res.data.message;
+  return mapped;
 };
 
 export const updateInvoice = async ({
   id,
+  purchaseOrderId,
+  vendorId,
+  grnId,
+  deliveryChallanId,
+  ocrDocumentId,
+  ocrDraftId,
+  invoiceNumber,
   invoiceDate,
   dueDate,
+  amount,
+  currency,
+  paymentTerms,
+  description,
   remarks,
+  saveAsDraft,
   invoiceFile,
   lineItems,
+  taxSummary,
   reason,
 }) => {
   const formData = new FormData();
+  if (purchaseOrderId) formData.append("purchaseOrderId", purchaseOrderId);
+  if (vendorId) formData.append("vendorId", vendorId);
+  if (isRealId(grnId)) formData.append("grnId", grnId);
+  if (isRealId(deliveryChallanId)) formData.append("deliveryChallanId", deliveryChallanId);
+  if (isRealId(ocrDocumentId)) formData.append("ocrDocumentId", ocrDocumentId);
+  if (isRealId(ocrDraftId)) formData.append("ocrDraftId", ocrDraftId);
+  if (invoiceNumber) formData.append("invoiceNumber", invoiceNumber);
+  if (saveAsDraft !== undefined) formData.append("saveAsDraft", String(Boolean(saveAsDraft)));
+  if (amount !== undefined && amount !== null) formData.append("amount", String(amount));
+  if (currency) formData.append("currency", currency);
   if (invoiceDate) formData.append("invoiceDate", invoiceDate);
   if (dueDate) formData.append("dueDate", dueDate);
-  if (remarks !== undefined) formData.append("remarks", remarks);
+  if (paymentTerms !== undefined && paymentTerms !== null) formData.append("paymentTerms", String(paymentTerms));
+  if (description !== undefined && description !== null) formData.append("description", String(description));
+  if (remarks !== undefined && remarks !== null) formData.append("remarks", String(remarks));
   if (Array.isArray(lineItems)) formData.append("lineItems", JSON.stringify(lineItems));
+  if (taxSummary) formData.append("taxSummary", JSON.stringify(taxSummary));
   if (reason) formData.append("reason", reason);
   if (invoiceFile) formData.append("invoiceFile", invoiceFile);
 
   const res = await api.put(`/v1/invoices/${id}`, formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
-  return mapInvoice(res.data.data);
+  const mapped = mapInvoice(res.data.data);
+  mapped.message = res.data.message;
+  return mapped;
+};
+
+export const submitInvoice = async (id) => {
+  const res = await api.post(`/v1/invoices/${id}/submit`, {});
+  const mapped = mapInvoice(res.data.data);
+  mapped.message = res.data.message;
+  return mapped;
+};
+
+export const holdInvoice = async (id, remarks = "Placed on hold for verification") => {
+  const res = await api.patch(`/v1/invoices/${id}/hold`, { remarks });
+  return res.data;
 };
 
 export const approveInvoice = async (id) => {
@@ -675,6 +775,34 @@ export const addRemark = async (id, comment) => {
   return res.data;
 };
 
+export const getPendingTeamLeadInvoices = async (params = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== ""),
+  );
+  const res = await api.get("/v1/invoices/pending/team-lead", { params: cleanParams });
+  return {
+    invoices: (res.data.invoices || []).map(mapInvoice),
+    total: Number(res.data.total || 0),
+    page: Number(res.data.page || cleanParams.page || 1),
+    limit: Number(res.data.limit || cleanParams.limit || 10),
+    totalPages: Number(res.data.totalPages || 1),
+  };
+};
+
+export const getPendingManagerInvoices = async (params = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== ""),
+  );
+  const res = await api.get("/v1/invoices/pending/manager", { params: cleanParams });
+  return {
+    invoices: (res.data.invoices || []).map(mapInvoice),
+    total: Number(res.data.total || 0),
+    page: Number(res.data.page || cleanParams.page || 1),
+    limit: Number(res.data.limit || cleanParams.limit || 10),
+    totalPages: Number(res.data.totalPages || 1),
+  };
+};
+
 export const getFinanceHeadInvoiceApprovals = async (params = {}) => {
   const cleanParams = Object.fromEntries(
     Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== ""),
@@ -687,6 +815,39 @@ export const getFinanceHeadInvoiceApprovals = async (params = {}) => {
     limit: Number(res.data.limit || cleanParams.limit || 10),
     totalPages: Number(res.data.totalPages || 1),
   };
+};
+
+export const downloadUploadedAttachment = async (id, fallbackFilename = 'Invoice-Attachment.pdf', openInNewTab = false) => {
+  const res = await api.get(`/v1/invoices/${id}/attachment`, {
+    responseType: 'blob',
+  });
+  const contentType = res.headers?.['content-type'] || 'application/pdf';
+  const blob = new Blob([res.data], { type: contentType });
+  const url = window.URL.createObjectURL(blob);
+
+  if (openInNewTab) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+    return true;
+  }
+
+  let filename = fallbackFilename;
+  const disposition = res.headers?.['content-disposition'];
+  if (disposition && disposition.includes('filename=')) {
+    const matches = /filename="?([^";]+)"?/.exec(disposition);
+    if (matches && matches[1]) {
+      filename = matches[1];
+    }
+  }
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  return true;
 };
 
 export const downloadInvoicePdf = async (id, fallbackInvoiceNumber = 'Invoice') => {
@@ -753,7 +914,15 @@ export const waitForOcrInvoiceDraft = async ({ ocrId, onStatus, signal, maxAttem
     onStatus?.(statusData);
 
     if ((status === "READY" || status === "PARTIAL" || status === "COMPLETED") && statusData.draftId) {
-      return getOcrInvoiceDraft(statusData.draftId);
+      const draftPayload = await getOcrInvoiceDraft(statusData.draftId);
+      draftPayload.ocrDocumentId =
+        draftPayload.ocrDocumentId ||
+        draftPayload.ocrDocument?.id ||
+        draftPayload.ocrDraft?.ocrDocumentId ||
+        statusData.ocrDocumentId ||
+        ocrId;
+      draftPayload.draftId = draftPayload.draftId || draftPayload.ocrDraft?.id || statusData.draftId;
+      return draftPayload;
     }
     if (status === "FAILED") {
       const error = new Error(statusData.errorMessage || "OCR processing failed. Please try again.");
@@ -761,7 +930,10 @@ export const waitForOcrInvoiceDraft = async ({ ocrId, onStatus, signal, maxAttem
       throw error;
     }
     if (OCR_TERMINAL_STATUSES.has(status) && statusData.extractedData) {
-      return statusData;
+      return {
+        ...statusData,
+        ocrDocumentId: statusData.ocrDocumentId || statusData.ocrDocument?.id || statusData.ocrDraft?.ocrDocumentId || ocrId,
+      };
     }
 
     await sleep(intervalMs, signal);
@@ -798,17 +970,22 @@ export const startInvoiceOcrJob = async (file, { onStatus } = {}) => {
   }
 
   const data = res.data.data || {};
-  const ocrId = data.ocrId || data.ocrDocumentId;
+  const ocrId = data.ocrDocumentId || data.ocrId || data.ocrDocument?.id || data.jobId;
   if (res.status === 202) {
-    onStatus?.(data);
-    return {
+    const normalizedJob = {
       ...data,
       jobId: data.jobId || ocrId,
       ocrId,
+      ocrDocumentId: ocrId,
       started: true,
     };
+    onStatus?.(normalizedJob);
+    return normalizedJob;
   }
-  return data;
+  return {
+    ...data,
+    ocrDocumentId: data.ocrDocumentId || data.ocrDocument?.id || data.ocrDraft?.ocrDocumentId || ocrId || null,
+  };
 };
 
 export const processInvoiceOcr = async (file, { onStatus } = {}) => {
@@ -951,6 +1128,8 @@ export const getOcrInvoiceDraft = async (draftId) => {
   if (data.purchaseOrder) data.purchaseOrder = mapApprovedPurchaseOrder(data.purchaseOrder);
   if (data.vendorMaster) data.vendorMaster = mapApprovedVendorForInvoice(data.vendorMaster);
   if (data.vendor) data.vendor = mapApprovedVendorForInvoice(data.vendor);
+  data.ocrDocumentId = data.ocrDocumentId || data.ocrDocument?.id || data.ocrDraft?.ocrDocumentId || null;
+  data.draftId = data.draftId || data.ocrDraft?.id || null;
   data.goodsReceiptNote = mapGoodsReceiptNoteForOcr(data.goodsReceiptNote);
   data.matchedGrn = mapGoodsReceiptNoteForOcr(data.matchedGrn);
   data.deliveryChallan = mapDeliveryChallanForOcr(data.deliveryChallan);

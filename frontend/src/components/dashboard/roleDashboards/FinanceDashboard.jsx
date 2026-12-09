@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   Bell,
   CheckCircle2,
-  Clock3,
   FileText,
   GitCompare,
-  PackagePlus,
   RefreshCw,
   Users,
-  Wallet,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
@@ -260,8 +258,6 @@ const FinanceDashboard = () => {
 
   const vendorReview = data?.summary?.vendorReview ?? {};
   const payments = data?.summary?.payments ?? {};
-  const employees = data?.summary?.employees ?? {};
-  const productRequests = data?.summary?.productRequests ?? {};
   const threeWayMatching = data?.summary?.threeWayMatching ?? {};
   const invoices = data?.summary?.invoices ?? {};
   const recentNotifications = Array.isArray(data?.recentNotifications) ? data.recentNotifications : [];
@@ -400,15 +396,6 @@ const FinanceDashboard = () => {
       {/* Finance Queue Overview Row */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 lg:gap-6">
         <StatCard
-          title="Pending Product Request Approvals"
-          value={formatCompact(productRequests.pendingApproval)}
-          icon={PackagePlus}
-          subtitle="Assigned at Finance Head stage"
-          actionText="View Product Requests"
-          actionLink="/product-requests?status=PENDING_FINANCE_HEAD"
-        />
-
-        <StatCard
           title="Pending Invoice Approvals"
           value={formatCompact(invoices.awaitingApproval)}
           icon={FileText}
@@ -426,10 +413,21 @@ const FinanceDashboard = () => {
         />
 
         <StatCard
-          variant="gauge"
-          title="Managed Employees"
-          gaugeValue={safeNumber(employees.total)}
-          gaugeSubtext={`${employees.active || 0} Active employee profiles`}
+          title="Rejected Payments"
+          value={formatCompact(payments.rejectedCount)}
+          icon={AlertCircle}
+          subtitle={`Value: ${formatCurrency(payments.rejectedAmountInPeriod)}`}
+          actionText="Review payment ledger"
+          actionLink="/payments"
+        />
+
+        <StatCard
+          title="Notifications"
+          value={formatCompact(recentNotifications.length)}
+          icon={Bell}
+          subtitle="Recent finance workflow alerts"
+          actionText="Open notifications"
+          actionLink="/notifications"
         />
       </div>
 
@@ -568,8 +566,8 @@ const FinanceDashboard = () => {
           <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
             {recentNotifications.map((item) => {
               const targetUrl =
-                item.entityType === "product_request" && item.entityId
-                  ? `/product-requests?id=${item.entityId}`
+                item.entityType === "receipt_document" && item.entityId
+                  ? `/receipt-documents/${item.entityId}`
                   : item.entityType === "vendor"
                     ? "/finance-head/vendors"
                     : item.entityType === "payment" && item.entityId

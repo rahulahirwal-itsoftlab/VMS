@@ -1123,6 +1123,17 @@ const parseLineItemLine = (line, tableHeader = '') => {
   const gstAmount = gstAmountFromRate ?? (numericValues.length >= 4 ? numericValues.at(-2)?.value ?? null : null);
   const unit = headerHasUom ? parseUomFromLine(line) : parseUomFromLine(textPrefix);
 
+  const resolvedCgstAmount = headerHasCgst
+    ? (headerHasSgst && numericValues.length >= 5 ? (numericValues.at(-3)?.value ?? gstAmount) : gstAmount)
+    : null;
+  const resolvedSgstAmount = headerHasSgst
+    ? (headerHasCgst && numericValues.length >= 5 ? (numericValues.at(-2)?.value ?? gstAmount) : gstAmount)
+    : null;
+  const resolvedIgstAmount = headerHasIgst && !headerHasCgst && !headerHasSgst ? gstAmount : null;
+  const hasSplitTaxParts = resolvedCgstAmount !== null || resolvedSgstAmount !== null || resolvedIgstAmount !== null;
+  const combinedPartsGst = Number(resolvedCgstAmount || 0) + Number(resolvedSgstAmount || 0) + Number(resolvedIgstAmount || 0);
+  const resolvedLineGst = hasSplitTaxParts ? combinedPartsGst : gstAmount;
+
   return {
     itemName: rawDescription,
     description: rawDescription,
@@ -1138,16 +1149,16 @@ const parseLineItemLine = (line, tableHeader = '') => {
     taxRate,
     gstRate: taxRate,
     cgstRate: headerHasCgst ? percentages[0] ?? null : null,
-    cgstAmount: headerHasCgst ? gstAmount : null,
+    cgstAmount: resolvedCgstAmount,
     cgst: null,
     sgstRate: headerHasSgst ? percentages[headerHasCgst ? 1 : 0] ?? null : null,
-    sgstAmount: headerHasSgst ? gstAmount : null,
+    sgstAmount: resolvedSgstAmount,
     sgst: null,
     igstRate: headerHasIgst ? percentages[0] ?? null : null,
-    igstAmount: headerHasIgst ? gstAmount : null,
+    igstAmount: resolvedIgstAmount,
     igst: null,
-    gstAmount,
-    taxAmount: gstAmount,
+    gstAmount: resolvedLineGst,
+    taxAmount: resolvedLineGst,
     cess: null,
     lineTotal: total,
     total,

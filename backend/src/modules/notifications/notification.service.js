@@ -132,6 +132,10 @@ const sanitizeNotification = (notification) => {
     actionUrl = `/payments?id=${notification.entity_id}`;
   } else if (entityType === 'purchase_order' && notification.entity_id) {
     actionUrl = `/purchase-orders/${notification.entity_id}`;
+  } else if (entityType === 'quotation_comparison' && resolvedEntityId) {
+    actionUrl = `/compare-quotations/${resolvedEntityId}?tab=recommend`;
+  } else if (entityType === 'receipt_document' && notification.entity_id) {
+    actionUrl = `/receipt-documents/${notification.entity_id}`;
   } else if (invoiceId) {
     actionUrl = `/invoices/${invoiceId}`;
   }
@@ -573,7 +577,7 @@ class NotificationService {
       ].join(' | ');
 
       const paymentApprovalId = context.paymentApprovalId || null;
-      if (!paymentApprovalId) {
+      if (!paymentApprovalId && !invoice?.id) {
         console.warn('[NotificationService] notifyInvoiceNextLevel blocked: paymentApprovalId is missing.');
         return;
       }
@@ -839,28 +843,52 @@ class NotificationService {
    */
   async notifyPaymentApprovalResult(paymentApproval, result, actorUser) {
     try {
-      const requestedById = paymentApproval.requested_by_id;
-      if (!requestedById) return;
-
+      const recipientIds = new Set(
+        [paymentApproval.requested_by_id, paymentApproval.invoice?.created_by_id].filter(Boolean),
+      );
+      const isApproved = result === 'APPROVED';
+      const isHeld = result === 'ON_HOLD';
       const amount = Number(paymentApproval.amount || 0);
       const currency = paymentApproval.currency || 'INR';
       const amountStr = `${currency} ${amount.toLocaleString('en-IN')}`;
+      const invoiceNum = paymentApproval.invoice?.invoice_number || paymentApproval.invoiceNumber || 'Invoice';
       const actorName = actorUser
         ? `${actorUser.first_name || ''} ${actorUser.last_name || ''}`.trim() || actorUser.email
         : 'Approver';
 
-      const isApproved = result === 'APPROVED';
-
-      await this.createNotification(
-        requestedById,
-        isApproved ? NOTIFICATION_TYPES.PAYMENT_APPROVAL_APPROVED : NOTIFICATION_TYPES.PAYMENT_APPROVAL_REJECTED,
-        isApproved ? 'Payment Approval Granted' : ' Payment Approval Rejected',
-        isApproved
-          ? `Your payment request of ${amountStr} has been approved by ${actorName}.`
-          : `Your payment request of ${amountStr} was rejected by ${actorName}. Reason: ${paymentApproval.rejection_reason || 'No reason provided'}.`,
-        'payment_approval',
-        paymentApproval.id,
-      );
+      for (const uid of recipientIds) {
+        await this.createNotification(
+          uid,
+          isApproved
+            ? NOTIFICATION_TYPES.PAYMENT_APPROVAL_APPROVED
+            : isHeld
+              ? NOTIFICATION_TYPES.WORKFLOW_MOVED
+              : NOTIFICATION_TYPES.PAYMENT_APPROVAL_REJECTED,
+          isApproved
+            ? 'Payment Approval Granted'
+            : isHeld
+              ? 'Payment Approval Placed On Hold'
+              : 'Payment Approval Rejected',
+          isApproved
+            ? `Payment approval for ${invoiceNum} (${amountStr}) has been approved by ${actorName}. Ready for payment processing.`
+            : isHeld
+              ? `Payment approval for ${invoiceNum} (${amountStr}) was placed ON HOLD by ${actorName}. Remarks: ${paymentApproval.remarks || 'Review requested'}.`
+              : `Payment approval for ${invoiceNum} (${amountStr}) was rejected by ${actorName}. Reason: ${paymentApproval.rejection_reason || 'No reason provided'}.`,
+          'payment_approval',
+          paymentApproval.id,
+        );
+      }
+      if (isApproved) {
+        await this.createNotificationsForRole(
+          ROLES.FINANCE_HEAD,
+          NOTIFICATION_TYPES.PAYMENT_APPROVAL_APPROVED,
+          'Payment Ready for Release',
+          `Invoice ${invoiceNum} (${amountStr}) is approved and ready for payment processing.`,
+          'payment_approval',
+          paymentApproval.id,
+          actorUser?.id || null,
+        );
+      }
     } catch (error) {
       console.error('[NotificationService] notifyPaymentApprovalResult failed:', toSafeErrorLog(error));
     }

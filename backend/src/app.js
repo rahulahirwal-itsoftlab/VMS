@@ -102,6 +102,7 @@ app.use(cookieParser());
 app.use('/uploads/vendor-documents', express.static(path.resolve(__dirname, '../uploads/vendor-documents')));
 app.use('/uploads/invoices', express.static(path.resolve(__dirname, '../uploads/invoices')));
 app.use('/uploads/product-requests', express.static(path.resolve(__dirname, '../uploads/product-requests')));
+app.use('/uploads/payment-proofs', express.static(path.resolve(__dirname, '../uploads/payment-proofs')));
 
 app.use('/api/v1', (_req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

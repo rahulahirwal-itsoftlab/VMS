@@ -2,7 +2,7 @@ import api from "../api/axios";
 
 /**
  * Fetch paginated audit logs from the backend.
- * @param {object} params - { entityType, entityId, action, performedById, dateFrom, dateTo, page, limit, source }
+ * @param {object} params - { entityType, entityId, action, performedById, role, warehouseId, status, search, dateFrom, dateTo, page, limit, source }
  */
 export const getAuditLogs = async (params = {}) => {
   const res = await api.get("/v1/audit-logs", { params });
@@ -16,7 +16,24 @@ export const getAuditLogs = async (params = {}) => {
 };
 
 /**
- * Fetch a single audit log entry details.
+ * Fetch filter lookup options (warehouses, actors, roles, entity types, actions, statuses).
+ */
+export const getAuditFilterOptions = async () => {
+  const res = await api.get("/v1/audit-logs/filters");
+  return (
+    res.data?.data || {
+      warehouses: [],
+      actors: [],
+      roles: [],
+      entityTypes: [],
+      actions: [],
+      statuses: [],
+    }
+  );
+};
+
+/**
+ * Fetch a single audit log entry with related timeline and transaction details.
  * @param {string} id
  */
 export const getAuditLogById = async (id) => {

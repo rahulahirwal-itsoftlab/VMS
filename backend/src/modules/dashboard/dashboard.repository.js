@@ -14,6 +14,34 @@ const COMPLETED_PAYMENT_STATUSES = [
   "completed",
   ...SUCCESS_PAYMENT_STATUSES,
 ];
+const EXPENDITURE_EXCLUDED_APPROVAL_STATUSES = [
+  "REJECTED",
+  "rejected",
+  "CANCELLED",
+  "cancelled",
+  "ON_HOLD",
+  "on_hold",
+];
+const EXPENDITURE_PENDING_STATUSES = [
+  "PENDING",
+  "pending",
+  "PENDING_APPROVAL",
+  "pending_approval",
+  "INITIATED",
+  "initiated",
+  "PROCESSING",
+  "processing",
+];
+const EXPENDITURE_FAILED_STATUSES = [
+  "FAILED",
+  "failed",
+  "CANCELLED",
+  "cancelled",
+  "RETURNED",
+  "returned",
+  "REJECTED",
+  "rejected",
+];
 const PENDING_PAYMENT_STATUSES = ["PENDING", "pending"];
 const FAILED_PAYMENT_STATUSES = ["FAILED", "failed"];
 const APPROVED_INVOICE_STATUSES = ["APPROVED", "approved"];
@@ -43,7 +71,7 @@ const managerPaymentApprovalWhere = (extra = {}) => ({
   status: "PENDING",
   amount: {
     gt: TEAM_LEAD_PAYMENT_APPROVAL_MAX,
-    lt: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
+    lte: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
   },
   ...extra,
 });
@@ -57,6 +85,40 @@ const dateRangeWhere = (field, filters) => {
     },
   };
 };
+
+const effectivePaymentDateWhere = (filters) => {
+  if (!filters?.startDate || !filters?.endDate) return {};
+  const range = {
+    gte: filters.startDate,
+    lte: filters.endDate,
+  };
+  return {
+    OR: [
+      { payment_date: range },
+      { payment_date: null, created_at: range },
+    ],
+  };
+};
+
+const previousPeriodFilters = (filters) => {
+  if (!filters?.startDate || !filters?.endDate) return null;
+  const durationMs = Math.max(
+    0,
+    filters.endDate.getTime() - filters.startDate.getTime(),
+  );
+  const prevEnd = new Date(filters.startDate.getTime() - 1);
+  const prevStart = new Date(prevEnd.getTime() - durationMs);
+  return { startDate: prevStart, endDate: prevEnd };
+};
+
+const buildExpenditureWhere = (dateWhere = {}) => ({
+  AND: [
+    dateWhere,
+    { status: { in: COMPLETED_PAYMENT_STATUSES } },
+    { approval_status: { notIn: EXPENDITURE_EXCLUDED_APPROVAL_STATUSES } },
+    { invoice: { deleted_at: null } },
+  ],
+});
 
 const dateTruncUnit = (groupBy) => {
   if (groupBy === "week") return "week";
@@ -249,49 +311,86 @@ class DashboardRepository {
   }
 
   async getPaymentAnalytics(filters = {}) {
-    const createdAtRange = dateRangeWhere("created_at", filters);
+    const paymentDateWhere = effectivePaymentDateWhere(filters);
+    const activeInvoiceWhere = { invoice: { deleted_at: null } };
+    const currentExpenditureWhere = buildExpenditureWhere(paymentDateWhere);
+    const prevFilters = previousPeriodFilters(filters);
+    const previousExpenditureWhere = prevFilters
+      ? buildExpenditureWhere(effectivePaymentDateWhere(prevFilters))
+      : null;
+
     const [
       total,
       success,
       pending,
       failed,
       successAmount,
+      previousSuccessAmount,
       pendingAmount,
       failedAmount,
     ] = await Promise.all([
-      prisma.payment.count({ where: createdAtRange }),
       prisma.payment.count({
-        where: { status: { in: SUCCESS_PAYMENT_STATUSES }, ...createdAtRange },
+        where: { ...paymentDateWhere, ...activeInvoiceWhere },
+      }),
+      prisma.payment.count({ where: currentExpenditureWhere }),
+      prisma.payment.count({
+        where: {
+          ...paymentDateWhere,
+          ...activeInvoiceWhere,
+          status: { in: EXPENDITURE_PENDING_STATUSES },
+        },
       }),
       prisma.payment.count({
-        where: { status: { in: PENDING_PAYMENT_STATUSES }, ...createdAtRange },
-      }),
-      prisma.payment.count({
-        where: { status: { in: FAILED_PAYMENT_STATUSES }, ...createdAtRange },
+        where: {
+          ...paymentDateWhere,
+          ...activeInvoiceWhere,
+          status: { in: EXPENDITURE_FAILED_STATUSES },
+        },
       }),
       prisma.payment.aggregate({
-        where: { status: { in: SUCCESS_PAYMENT_STATUSES }, ...createdAtRange },
+        where: currentExpenditureWhere,
+        _sum: { amount: true },
+      }),
+      previousExpenditureWhere
+        ? prisma.payment.aggregate({
+            where: previousExpenditureWhere,
+            _sum: { amount: true },
+          })
+        : Promise.resolve({ _sum: { amount: 0 } }),
+      prisma.payment.aggregate({
+        where: {
+          ...paymentDateWhere,
+          ...activeInvoiceWhere,
+          status: { in: EXPENDITURE_PENDING_STATUSES },
+        },
         _sum: { amount: true },
       }),
       prisma.payment.aggregate({
-        where: { status: { in: PENDING_PAYMENT_STATUSES }, ...createdAtRange },
-        _sum: { amount: true },
-      }),
-      prisma.payment.aggregate({
-        where: { status: { in: FAILED_PAYMENT_STATUSES }, ...createdAtRange },
+        where: {
+          ...paymentDateWhere,
+          ...activeInvoiceWhere,
+          status: { in: EXPENDITURE_FAILED_STATUSES },
+        },
         _sum: { amount: true },
       }),
     ]);
+
+    const totalExpenditure = toNumber(successAmount._sum.amount);
+    const previousPeriodExpenditure = toNumber(
+      previousSuccessAmount?._sum?.amount,
+    );
 
     return {
       total,
       success,
       pending,
       failed,
-      successfulAmount: toNumber(successAmount._sum.amount),
+      successfulAmount: totalExpenditure,
+      totalExpenditure,
+      previousPeriodExpenditure,
       pendingAmount: toNumber(pendingAmount._sum.amount),
       failedAmount: toNumber(failedAmount._sum.amount),
-      recognizedRevenue: toNumber(successAmount._sum.amount),
+      recognizedRevenue: totalExpenditure,
       statusDistribution: [
         { name: "Successful", value: success },
         { name: "Pending", value: pending },
@@ -305,13 +404,16 @@ class DashboardRepository {
     const rows = await prisma.$queryRawUnsafe(
       `
         SELECT
-          date_trunc('${unit}', COALESCE(payment_date, created_at)) AS period,
-          SUM(amount)::numeric AS value,
-          COUNT(id)::int AS count
-        FROM payments
-        WHERE status IN ('SUCCESS', 'success')
-          AND COALESCE(payment_date, created_at) >= $1
-          AND COALESCE(payment_date, created_at) <= $2
+          date_trunc('${unit}', COALESCE(p.payment_date, p.created_at)) AS period,
+          SUM(p.amount)::numeric AS value,
+          COUNT(DISTINCT p.id)::int AS count
+        FROM payments p
+        INNER JOIN invoices inv ON inv.id = p.invoice_id
+        WHERE inv.deleted_at IS NULL
+          AND p.status IN ('COMPLETED', 'completed', 'SUCCESS', 'success')
+          AND COALESCE(p.approval_status, 'APPROVED') NOT IN ('REJECTED', 'rejected', 'CANCELLED', 'cancelled', 'ON_HOLD', 'on_hold')
+          AND COALESCE(p.payment_date, p.created_at) >= $1
+          AND COALESCE(p.payment_date, p.created_at) <= $2
         GROUP BY period
         ORDER BY period ASC
       `,
@@ -1182,7 +1284,7 @@ class DashboardRepository {
         {
           amount: {
             gt: TEAM_LEAD_PAYMENT_APPROVAL_MAX,
-            lt: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
+            lte: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
           },
         },
       ],
@@ -1498,8 +1600,9 @@ class DashboardRepository {
       approvalLimits: {
         teamLeadMax: TEAM_LEAD_PAYMENT_APPROVAL_MAX,
         managerMin: TEAM_LEAD_PAYMENT_APPROVAL_MAX + 1,
-        managerMax: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD - 1,
+        managerMax: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
         financeHeadMin: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
+        financeHeadExclusiveMin: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
       },
       summary: {
         pendingPaymentApprovals: pendingCount,
@@ -1598,7 +1701,7 @@ class DashboardRepository {
     const createdAtRange = dateRangeWhere("created_at", filters);
     const highValueWhere = {
       currency: "INR",
-      amount: { gte: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD },
+      amount: { gt: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD },
     };
     const [
       awaitingApproval,
@@ -1871,7 +1974,7 @@ class DashboardRepository {
           COUNT(id)::int AS count
         FROM payments
         WHERE currency = 'INR'
-          AND amount >= $1
+          AND amount > $1
           AND created_at >= $2
           AND created_at <= $3
         GROUP BY period

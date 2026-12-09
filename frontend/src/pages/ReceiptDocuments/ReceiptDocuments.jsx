@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../../context/AuthContext";
-import { PERMISSIONS, hasPermission } from "../../config/permissions";
+import { PERMISSIONS, hasPermission, normalizeRoleKey } from "../../config/permissions";
 import { isWarehouseAuthenticated } from "../Warehouse/warehouseAuth";
 import {
   RECEIPT_STATUS_OPTIONS,
@@ -69,7 +69,14 @@ export default function ReceiptDocuments() {
   const isWarehouseRoute = location.pathname.startsWith("/warehouse");
   const baseRoute = isWarehouseRoute ? "/warehouse/receipt-documents" : "/receipt-documents";
   const isWarehouseSession = !user && isWarehouseAuthenticated();
+  const roleKey = normalizeRoleKey(user?.role);
+  const isAdminPortal = !isWarehouseRoute && roleKey === "SUPER_ADMIN";
   const canManage = isWarehouseSession || hasPermission(user, PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS);
+  const canVerify = !isWarehouseSession && hasPermission(user, PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS);
+  const actionBtnClass = isAdminPortal
+    ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0090B8] cursor-pointer"
+    : "rounded-lg p-1.5 cursor-pointer";
+  const actionIconClass = isAdminPortal ? "h-[21px] w-[21px] shrink-0" : "h-4 w-4";
 
   const [loading, setLoading] = useState(true);
   const [submittingId, setSubmittingId] = useState(null);
@@ -227,6 +234,7 @@ export default function ReceiptDocuments() {
         {canManage && (
           <button
             type="button"
+            data-testid="create-receipt-btn"
             onClick={() => navigate(`${baseRoute}/new`)}
             className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0090B8] to-sky-500 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:brightness-110 cursor-pointer"
           >
@@ -328,7 +336,7 @@ export default function ReceiptDocuments() {
               <option value="">All Warehouses</option>
               {filterOptions.warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.name} ({w.code})
+                  {w.name} ({w.code}){w.city ? ` — ${w.city}` : ""}
                 </option>
               ))}
             </select>
@@ -407,6 +415,7 @@ export default function ReceiptDocuments() {
             {canManage && (
               <button
                 type="button"
+                data-testid="create-receipt-empty-btn"
                 onClick={() => navigate(`${baseRoute}/new`)}
                 className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#0090B8] px-4 py-2 text-sm font-semibold text-white hover:brightness-110 cursor-pointer"
               >
@@ -432,7 +441,15 @@ export default function ReceiptDocuments() {
                   <th className="px-3.5 py-3 text-right">Rejected Qty</th>
                   <th className="px-3.5 py-3">Receipt Status</th>
                   <th className="px-3.5 py-3">Created By</th>
-                  <th className="px-3.5 py-3 text-right">Actions</th>
+                  <th
+                    className={
+                      isAdminPortal
+                        ? "px-4 py-3 text-right whitespace-nowrap min-w-[200px] sticky right-0 z-10 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs border-l border-slate-200/70 dark:border-slate-700/70"
+                        : "px-3.5 py-3 text-right"
+                    }
+                  >
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -440,12 +457,26 @@ export default function ReceiptDocuments() {
                   const status = String(row.status || "").toUpperCase();
                   const isEditable =
                     canManage && (status === "DRAFT" || status === "RETURNED_FOR_CORRECTION");
+                  const isVerifiableStatus = [
+                    "SUBMITTED",
+                    "PENDING_VERIFICATION",
+                    "UNDER_REVIEW",
+                    "ON_HOLD",
+                    "HOLD",
+                  ].includes(status);
+                  const rowRequiredRole = normalizeRoleKey(row.required_approval_role);
+                  const canVerifyRow =
+                    canVerify &&
+                    isVerifiableStatus &&
+                    (roleKey === "SUPER_ADMIN" ||
+                      ((!rowRequiredRole || rowRequiredRole === roleKey) &&
+                        !(user?.id && (row.created_by_id === user.id || row.submitted_by_id === user.id))));
                   const hasAttachment = (row.attachments?.length || 0) > 0;
 
                   return (
                     <tr
                       key={row.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                      className="group hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="px-3.5 py-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                         <button
@@ -501,25 +532,63 @@ export default function ReceiptDocuments() {
                       <td className="px-3.5 py-3 text-slate-600 dark:text-slate-300">
                         {row.created_by_name || "—"}
                       </td>
-                      <td className="px-3.5 py-3">
-                        <div className="flex items-center justify-end gap-1">
+                      <td
+                        className={
+                          isAdminPortal
+                            ? "px-4 py-3 whitespace-nowrap min-w-[200px] sticky right-0 z-10 bg-white/95 dark:bg-slate-900/95 group-hover:bg-slate-50/95 dark:group-hover:bg-slate-800/95 backdrop-blur-xs border-l border-slate-100 dark:border-slate-800"
+                            : "px-3.5 py-3"
+                        }
+                      >
+                        <div
+                          className={
+                            isAdminPortal
+                              ? "inline-flex w-full items-center justify-end gap-2.5 flex-nowrap"
+                              : "flex items-center justify-end gap-1"
+                          }
+                        >
+                          {canVerifyRow && (
+                            <button
+                              type="button"
+                              title="Verify / Approve / Reject Receipt"
+                              aria-label="Verify Receipt"
+                              onClick={() => navigate(`${baseRoute}/${row.id}`)}
+                              className={
+                                isAdminPortal
+                                  ? "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                                  : "inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                              }
+                            >
+                              {isAdminPortal && <ClipboardCheck className="h-5 w-5 shrink-0" />}
+                              <span>Verify</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             title="View Details"
+                            aria-label="View Details"
                             onClick={() => navigate(`${baseRoute}/${row.id}`)}
-                            className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-sky-900/30 hover:text-[#0090B8] cursor-pointer"
+                            className={`${actionBtnClass} ${
+                              isAdminPortal
+                                ? "text-[#0090B8] dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-900/30 hover:border-sky-200 dark:hover:border-sky-800"
+                                : "text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-sky-900/30 hover:text-[#0090B8]"
+                            }`}
                           >
-                            <Eye className="h-4 w-4" />
+                            <Eye className={actionIconClass} />
                           </button>
 
                           {isEditable && (
                             <button
                               type="button"
                               title="Edit Receipt"
+                              aria-label="Edit Receipt"
                               onClick={() => navigate(`${baseRoute}/${row.id}?mode=edit`)}
-                              className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:text-amber-600 cursor-pointer"
+                              className={`${actionBtnClass} ${
+                                isAdminPortal
+                                  ? "text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:border-amber-200 dark:hover:border-amber-800"
+                                  : "text-slate-600 dark:text-slate-300 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:text-amber-600"
+                              }`}
                             >
-                              <Edit3 className="h-4 w-4" />
+                              <Edit3 className={actionIconClass} />
                             </button>
                           )}
 
@@ -527,10 +596,15 @@ export default function ReceiptDocuments() {
                             <button
                               type="button"
                               title="Upload Documents"
+                              aria-label="Upload Documents"
                               onClick={() => navigate(`${baseRoute}/${row.id}?mode=edit#documents`)}
-                              className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:text-indigo-600 cursor-pointer"
+                              className={`${actionBtnClass} ${
+                                isAdminPortal
+                                  ? "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:border-indigo-200 dark:hover:border-indigo-800"
+                                  : "text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:text-indigo-600"
+                              }`}
                             >
-                              <Upload className="h-4 w-4" />
+                              <Upload className={actionIconClass} />
                             </button>
                           )}
 
@@ -538,11 +612,16 @@ export default function ReceiptDocuments() {
                             <button
                               type="button"
                               title="Submit for Verification"
+                              aria-label="Submit for Verification"
                               disabled={submittingId === row.id}
                               onClick={() => handleSubmitReceipt(row)}
-                              className="rounded-lg p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 disabled:opacity-50 cursor-pointer"
+                              className={`${actionBtnClass} ${
+                                isAdminPortal
+                                  ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 hover:border-emerald-200 dark:hover:border-emerald-800 disabled:opacity-50"
+                                  : "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 disabled:opacity-50"
+                              }`}
                             >
-                              <Send className="h-4 w-4" />
+                              <Send className={actionIconClass} />
                             </button>
                           )}
 
@@ -550,20 +629,30 @@ export default function ReceiptDocuments() {
                             <button
                               type="button"
                               title="Download Document"
+                              aria-label="Download Document"
                               onClick={() => handleDownloadPrimaryAttachment(row)}
-                              className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              className={`${actionBtnClass} ${
+                                isAdminPortal
+                                  ? "text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:border-blue-200 dark:hover:border-blue-800"
+                                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              }`}
                             >
-                              <Download className="h-4 w-4" />
+                              <Download className={actionIconClass} />
                             </button>
                           )}
 
                           <button
                             type="button"
                             title="View History"
+                            aria-label="View History"
                             onClick={() => handleOpenHistory(row)}
-                            className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className={`${actionBtnClass} ${
+                              isAdminPortal
+                                ? "text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/30 hover:border-violet-200 dark:hover:border-violet-800"
+                                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            }`}
                           >
-                            <History className="h-4 w-4" />
+                            <History className={actionIconClass} />
                           </button>
                         </div>
                       </td>

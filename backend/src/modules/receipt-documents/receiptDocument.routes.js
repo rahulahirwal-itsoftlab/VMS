@@ -109,6 +109,7 @@ router.post('/:id/submit', authorize(MANAGE_ROLES), receiptDocumentController.su
 router.post('/:id/start-review', authorize(VERIFY_ROLES), receiptDocumentController.startReview);
 router.post('/:id/approve', authorize(VERIFY_ROLES), receiptDocumentController.approve);
 router.post('/:id/reject', authorize(VERIFY_ROLES), receiptDocumentController.reject);
+router.post('/:id/hold', authorize(VERIFY_ROLES), receiptDocumentController.hold);
 router.post('/:id/return', authorize(VERIFY_ROLES), receiptDocumentController.returnForCorrection);
 router.post('/:id/cancel', authorize(MANAGE_ROLES), receiptDocumentController.cancel);
 

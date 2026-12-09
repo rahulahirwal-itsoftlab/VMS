@@ -229,10 +229,21 @@ const validateInvoiceItemsAndTotals = ({ lineItems = [], taxSummary = {}, amount
   if (strictTotalMatch && summaryTax !== null && itemTaxTotal !== null && Math.abs(summaryTax - itemTaxTotal) > Math.max(1, summaryTax * 0.02)) {
     errors.push('Invoice tax total does not match reviewed invoice line items.');
   }
+  const headerDiscount = moneyNumber(taxSummary?.discount ?? taxSummary?.totalDiscount ?? taxSummary?.total_discount ?? 0) || 0;
+  const headerAdditionalCharges = moneyNumber(taxSummary?.additionalCharges ?? taxSummary?.otherCharges ?? taxSummary?.other_charges ?? 0) || 0;
+  const headerRoundOff = moneyNumber(taxSummary?.roundOff ?? taxSummary?.round_off ?? 0) || 0;
+  const computedExpectedTotal = moneyNumber(
+    (summarySubtotal ?? itemTaxableTotal ?? 0) - headerDiscount + (summaryTax ?? itemTaxTotal ?? 0) + headerAdditionalCharges + headerRoundOff,
+  );
+  if (strictTotalMatch && summaryGrandTotal !== null && computedExpectedTotal !== null && Math.abs(summaryGrandTotal - computedExpectedTotal) > Math.max(2, summaryGrandTotal * 0.02)) {
+    errors.push('Invoice grand total does not match subtotal, discount, GST, and additional charges.');
+  }
   const comparableTotals = [invoiceAmount, summaryGrandTotal, summarySubtotal]
     .filter((value) => value !== null && value > 0);
+  const adjustedItemGrandTotal = moneyNumber((itemGrandTotal || 0) - headerDiscount + headerAdditionalCharges + headerRoundOff);
   const matchesReviewedTotal = comparableTotals.some((target) =>
-    Math.abs(itemGrandTotal - target) <= Math.max(1, target * 0.02),
+    Math.abs((itemGrandTotal || 0) - target) <= Math.max(2, target * 0.02) ||
+    Math.abs((adjustedItemGrandTotal || 0) - target) <= Math.max(2, target * 0.02),
   );
   if (strictTotalMatch && itemGrandTotal !== null && itemGrandTotal > 0 && comparableTotals.length && !matchesReviewedTotal) {
     errors.push('Invoice grand total does not match reviewed invoice line items.');
@@ -258,7 +269,11 @@ const buildInvoiceDetailPayload = (invoice) => {
   if (!invoice) return invoice;
 
   const latestMatch = latestRelation(invoice.three_way_matches);
-  const grn = latestMatch?.grn || latestRelation(invoice.purchase_order?.grns);
+  const taxSummaryObj = safeJson(invoice.tax_summary, {}) || {};
+  const grnFromSummary = Array.isArray(invoice.purchase_order?.grns) && taxSummaryObj.grnId
+    ? invoice.purchase_order.grns.find((g) => g.id === taxSummaryObj.grnId)
+    : null;
+  const grn = latestMatch?.grn || grnFromSummary || latestRelation(invoice.purchase_order?.grns);
   const deliveryChallan = latestMatch?.delivery_challan || latestRelation(invoice.purchase_order?.delivery_challans);
   const items = Array.isArray(invoice.line_items)
     ? invoice.line_items
@@ -390,6 +405,12 @@ const loadSavedOcrContext = async (payload, user) => {
   const rows = await prisma.$queryRawUnsafe(
     `SELECT
        d.id AS document_id,
+       d.original_file_name,
+       d.stored_file_name,
+       d.file_reference,
+       d.mime_type,
+       d.file_type,
+       d.file_size,
        d.processing_status,
        d.ocr_status,
        d.ocr_confidence,
@@ -444,6 +465,9 @@ const loadSavedOcrContext = async (payload, user) => {
   const record = rows?.[0];
   if (!record) throw new ApiError(404, 'Saved OCR document/extraction was not found or is not accessible.');
   if (record.linked_invoice_id) throw new ApiError(409, 'This OCR document is already linked to an invoice.');
+  if (!record.file_reference && !payload.hasUploadedInvoiceFile) {
+    throw new ApiError(400, 'Saved OCR document reference is missing its associated PDF file.');
+  }
   if (!['COMPLETED', 'PARTIAL'].includes(record.processing_status)) {
     throw new ApiError(400, `OCR document is not ready for invoice creation. Current status: ${record.processing_status}.`);
   }
@@ -463,9 +487,10 @@ const loadSavedOcrContext = async (payload, user) => {
     : savedLineItems.map(normalizeInvoiceItemForMatching);
   const grandTotal = Number(payload.amount || record.grand_total || invoiceDraft.totals?.grandTotal || 0);
 
-  if (!invoiceNumber) throw new ApiError(400, 'Invoice number is required. Review OCR data before creating the invoice.');
-  if (!lineItems.length) throw new ApiError(400, 'Invoice items are required. Review OCR line items before creating the invoice.');
-  if (!Number.isFinite(grandTotal) || grandTotal <= 0) throw new ApiError(400, 'Valid invoice grand total is required.');
+  const saveAsDraft = Boolean(payload.saveAsDraft || payload.status === INVOICE_STATUS.DRAFT);
+  if (!saveAsDraft && !invoiceNumber) throw new ApiError(400, 'Invoice number is required. Review OCR data before creating the invoice.');
+  if (!saveAsDraft && !lineItems.length) throw new ApiError(400, 'Invoice items are required. Review OCR line items before creating the invoice.');
+  if (!saveAsDraft && (!Number.isFinite(grandTotal) || grandTotal <= 0)) throw new ApiError(400, 'Valid invoice grand total is required.');
 
   return {
     ...record,
@@ -504,549 +529,779 @@ class InvoiceService {
   // CREATE INVOICE
   // Default entry point: Case Manager creates → role-based approval queue
   // ────────────────────────────────────────────────────────────────────────────
+  async getNextInvoiceNumber() {
+    const year = new Date().getFullYear();
+    const prefix = 'INV-' + year + '-';
+    const latest = await prisma.invoice.findFirst({
+      where: { invoice_number: { startsWith: prefix, mode: 'insensitive' } },
+      orderBy: { invoice_number: 'desc' },
+      select: { invoice_number: true },
+    });
+    let nextNum = 1;
+    if (latest?.invoice_number) {
+      const suffixMatch = /(\d+)$/.exec(latest.invoice_number);
+      if (suffixMatch) {
+        nextNum = Number(suffixMatch[1]) + 1;
+      }
+    }
+    try {
+      const seqRows = await prisma.$queryRawUnsafe("SELECT last_value::int AS val, is_called FROM invoice_number_seq");
+      if (seqRows?.[0]?.val) {
+        const seqNext = seqRows[0].is_called ? Number(seqRows[0].val) + 1 : Number(seqRows[0].val);
+        nextNum = Math.max(nextNum, seqNext);
+      }
+    } catch (_err) {
+      // sequence not created yet; use table-based increment cleanly
+    }
+    let candidate = prefix + String(nextNum).padStart(6, '0');
+    let guard = 0;
+    while (guard < 25) {
+      const clash = await prisma.invoice.findFirst({
+        where: { invoice_number: { equals: candidate, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (!clash) break;
+      nextNum += 1;
+      guard += 1;
+      candidate = prefix + String(nextNum).padStart(6, '0');
+    }
+    return candidate;
+  }
+
+  async _generateUniqueInvoiceNumber(tx) {
+    let seqVal = null;
+    try {
+      if (typeof prisma.$executeRawUnsafe === 'function') {
+        await tx.$executeRawUnsafe('CREATE SEQUENCE IF NOT EXISTS "invoice_number_seq" START WITH 1 INCREMENT BY 1');
+      }
+      const res = await tx.$queryRawUnsafe("SELECT nextval('invoice_number_seq')::text AS nextval");
+      if (res && res[0] && res[0].nextval) {
+        seqVal = String(res[0].nextval).padStart(6, '0');
+      }
+    } catch (_e) {
+      seqVal = Date.now().toString().slice(-6);
+    }
+    const year = new Date().getFullYear();
+    let candidate = 'INV-' + year + '-' + (seqVal || '000001');
+    let attempts = 0;
+    while (attempts < 20) {
+      const exists = await tx.invoice.findFirst({
+        where: { invoice_number: { equals: candidate, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (!exists) break;
+      attempts += 1;
+      candidate = 'INV-' + year + '-' + String(Number(seqVal || 1) + attempts).padStart(6, '0');
+    }
+    return candidate;
+  }
+
+  async _resolvePoGrnAndDc({ purchaseOrderId, vendorIdParam, grnId, deliveryChallanId, saveAsDraft = false }) {
+    const purchaseOrder = await purchaseOrderRepository.findById(purchaseOrderId);
+    if (!purchaseOrder) throw new ApiError(404, 'Purchase order not found.');
+    const poStatusLower = String(purchaseOrder.status || '').toLowerCase();
+    if (poStatusLower === 'cancelled' || poStatusLower === 'rejected') {
+      throw new ApiError(400, 'Invoice cannot be created for a ' + purchaseOrder.status + ' purchase order.');
+    }
+    const vendorId = purchaseOrder.vendor_id || vendorIdParam;
+    if (vendorIdParam && purchaseOrder.vendor_id && vendorIdParam !== purchaseOrder.vendor_id) {
+      throw new ApiError(400, 'Selected vendor does not belong to the selected Purchase Order.');
+    }
+    const vendor = vendorId ? await vendorRepository.findById(vendorId) : null;
+    if (!vendor) throw new ApiError(404, VENDOR_MESSAGES.NOT_FOUND);
+    if (!['ACTIVE', 'APPROVED'].includes(String(vendor.status || '').toUpperCase())) {
+      throw new ApiError(400, 'Invoice can only be created for an approved vendor.');
+    }
+
+    const approvedGrnStatuses = new Set(['APPROVED', 'ACCEPTED', 'PARTIALLY_ACCEPTED', 'COMPLETED']);
+    let grn = null;
+    if (grnId) {
+      grn = await prisma.goodsReceiptNote.findFirst({
+        where: { id: grnId, purchase_order_id: purchaseOrderId, deleted_at: null },
+        include: { items: true },
+      });
+      if (!grn) {
+        throw new ApiError(400, 'Selected GRN does not belong to this Purchase Order or is not available.');
+      }
+      if (!approvedGrnStatuses.has(String(grn.status || '').toUpperCase())) {
+        throw new ApiError(400, 'Only approved Receipt Documents (GRN) can be linked to an invoice.');
+      }
+    } else {
+      const poGrns = await prisma.goodsReceiptNote.findMany({
+        where: { purchase_order_id: purchaseOrderId, deleted_at: null },
+        include: { items: true },
+        orderBy: { created_at: 'desc' },
+      });
+      grn = poGrns.find((g) => approvedGrnStatuses.has(String(g.status || '').toUpperCase())) || null;
+      if (!saveAsDraft && !grn) {
+        throw new ApiError(400, 'An approved Goods Receipt Note (GRN) is required before submitting an invoice.');
+      }
+    }
+
+    let deliveryChallan = null;
+    if (deliveryChallanId) {
+      deliveryChallan = await prisma.deliveryChallan.findFirst({
+        where: { id: deliveryChallanId, purchase_order_id: purchaseOrderId, deleted_at: null },
+      });
+      if (!deliveryChallan) {
+        throw new ApiError(400, 'Selected Delivery Challan does not belong to this Purchase Order or is not available.');
+      }
+    } else {
+      deliveryChallan = await prisma.deliveryChallan.findFirst({
+        where: { purchase_order_id: purchaseOrderId, deleted_at: null },
+        orderBy: { created_at: 'desc' },
+      });
+    }
+
+    return { purchaseOrder, vendor, vendorId, grn, deliveryChallan };
+  }
+
+  async _assertNoDuplicateInvoiceForPoOrGrn({ purchaseOrderId, grnId, vendorId, invoiceNumber, excludeInvoiceId = null }) {
+    if (invoiceNumber) {
+      const dupNumber = await prisma.invoice.findFirst({
+        where: {
+          invoice_number: { equals: invoiceNumber.trim(), mode: 'insensitive' },
+          deleted_at: null,
+          ...(excludeInvoiceId ? { id: { not: excludeInvoiceId } } : {}),
+        },
+        select: { id: true, invoice_number: true, vendor_id: true },
+      });
+      if (dupNumber) {
+        throw new ApiError(409, 'Duplicate invoice detected: invoice number ' + dupNumber.invoice_number + ' already exists.');
+      }
+    }
+
+    const activePoInvoices = await prisma.invoice.findMany({
+      where: {
+        purchase_order_id: purchaseOrderId,
+        deleted_at: null,
+        status: { notIn: [INVOICE_STATUS.CANCELLED, INVOICE_STATUS.REJECTED] },
+        ...(excludeInvoiceId ? { id: { not: excludeInvoiceId } } : {}),
+      },
+      include: {
+        three_way_matches: { orderBy: { created_at: 'desc' }, take: 1, select: { grn_id: true } },
+      },
+    });
+
+    if (activePoInvoices.length > 0) {
+      if (grnId) {
+        const duplicateGrnInv = activePoInvoices.find((inv) => {
+          const matchedGrnId = inv.three_way_matches?.[0]?.grn_id || safeJson(inv.tax_summary, {})?.grnId;
+          return matchedGrnId === grnId;
+        });
+        if (duplicateGrnInv) {
+          throw new ApiError(409, 'An active invoice (' + duplicateGrnInv.invoice_number + ') already exists for this Receipt Document (GRN).');
+        }
+      } else {
+        throw new ApiError(409, 'An invoice (' + activePoInvoices[0].invoice_number + ') already exists for this Purchase Order.');
+      }
+    }
+  }
+
   async createInvoice(payload, user, req = null) {
     const isOcrFlow = payload.invoiceCreationMethod === 'OCR';
+    const saveAsDraft = Boolean(payload.saveAsDraft || payload.status === INVOICE_STATUS.DRAFT);
     invoiceLog('Create request received', {
       invoiceCreationMethod: payload.invoiceCreationMethod || 'MANUAL',
+      saveAsDraft,
       purchaseOrderId: payload.purchaseOrderId || null,
       vendorId: payload.vendorId || null,
       grnId: payload.grnId || null,
       deliveryChallanId: payload.deliveryChallanId || null,
       itemCount: Array.isArray(payload.lineItems) ? payload.lineItems.length : 0,
       amount: payload.amount ?? null,
-      hasOcrDraftId: Boolean(payload.ocrDraftId),
-      hasOcrDocumentId: Boolean(payload.ocrDocumentId),
     });
-    if (isOcrFlow) {
-      ocrLog('API', 'Invoice creation started', {
-        ocrDocumentId: payload.ocrDocumentId || null,
-        ocrDraftId: payload.ocrDraftId || null,
-        purchaseOrderId: payload.purchaseOrderId || null,
-      });
-    }
-    debugInvoiceFlow('[INVOICE CREATE] Payload', {
-      invoiceCreationMethod: payload.invoiceCreationMethod || 'MANUAL',
-      purchaseOrderId: payload.purchaseOrderId || null,
-      vendorId: payload.vendorId || null,
-      grnId: payload.grnId || null,
-      deliveryChallanId: payload.deliveryChallanId || null,
-      ocrDocumentId: payload.ocrDocumentId || null,
-      ocrDraftId: payload.ocrDraftId || null,
-      invoiceNumber: payload.invoiceNumber || null,
-      invoiceDate: payload.invoiceDate || null,
-      dueDate: payload.dueDate || null,
-      lineItemsCount: Array.isArray(payload.lineItems) ? payload.lineItems.length : 0,
-      amount: payload.amount ?? null,
-      currency: payload.currency || null,
-    });
-    const ocrContext = isOcrFlow ? await loadSavedOcrContext(payload, user) : null;
+
+    const hasUploadedInvoiceFile = Boolean(req?.files?.invoiceFile?.[0] || req?.file);
+    const ocrContext = isOcrFlow ? await loadSavedOcrContext({ ...payload, hasUploadedInvoiceFile }, user) : null;
     const effectivePurchaseOrderId = isOcrFlow
       ? payload.purchaseOrderId || ocrContext.matched_purchase_order_id || ocrContext.document_purchase_order_id
       : payload.purchaseOrderId;
 
-    // 1. Validate purchase order if provided or required
-    let purchaseOrder = null;
-    if (effectivePurchaseOrderId) {
-      purchaseOrder = await purchaseOrderRepository.findById(effectivePurchaseOrderId);
-      if (!purchaseOrder) throw new ApiError(404, 'Purchase order not found.');
-      if (String(purchaseOrder.status || '').toLowerCase() === 'cancelled') {
-        throw new ApiError(400, 'Invoice cannot be created for a cancelled purchase order.');
-      }
-    } else {
+    if (!effectivePurchaseOrderId) {
       throw new ApiError(400, isOcrFlow
         ? 'Select an approved Purchase Order before creating the OCR invoice.'
         : 'Purchase Order is required for PO-based invoices.');
     }
-    debugInvoiceFlow('[INVOICE CREATE] Resolved PO', {
-      purchaseOrderId: purchaseOrder?.id || null,
-      poNumber: purchaseOrder?.po_number || null,
-      vendorId: purchaseOrder?.vendor_id || null,
-      amount: purchaseOrder?.amount || null,
+
+    const { purchaseOrder, vendor, vendorId, grn, deliveryChallan } = await this._resolvePoGrnAndDc({
+      purchaseOrderId: effectivePurchaseOrderId,
+      vendorIdParam: payload.vendorId || (!payload.purchaseOrderId ? (ocrContext?.document_vendor_id || ocrContext?.matched_vendor_id) : undefined),
+      grnId: payload.grnId || ocrContext?.selected_grn_id,
+      deliveryChallanId: payload.deliveryChallanId || ocrContext?.selected_delivery_challan_id,
+      saveAsDraft,
     });
-    invoiceLog('PO loaded', {
-      purchaseOrderId: purchaseOrder?.id || null,
-      poNumber: purchaseOrder?.po_number || null,
-      poDate: purchaseOrder?.order_date || null,
-      expectedDeliveryDate: purchaseOrder?.expected_delivery_date || null,
-      vendorId: purchaseOrder?.vendor_id || null,
-      vendorCode: purchaseOrder?.vendor?.vendor_code || null,
-      grnCount: purchaseOrder?.grns?.length || 0,
-      deliveryChallanCount: purchaseOrder?.delivery_challans?.length || 0,
-      itemCount: Array.isArray(purchaseOrder?.line_items) ? purchaseOrder.line_items.length : 0,
-      amount: purchaseOrder?.amount || null,
-    });
-    if (isOcrFlow && ocrContext.matched_purchase_order_id && ocrContext.matched_purchase_order_id !== purchaseOrder.id) {
-      throw new ApiError(400, 'Selected Purchase Order does not match the saved OCR document Purchase Order.');
+
+    const explicitVendorCode = String(payload.vendorCode || '').trim();
+    if (explicitVendorCode && vendor.vendor_code && explicitVendorCode.toUpperCase() !== String(vendor.vendor_code).trim().toUpperCase()) {
+      throw new ApiError(400, 'Selected Vendor Code ' + explicitVendorCode + ' does not match Vendor Master code ' + vendor.vendor_code + '.');
     }
 
-    const vendorId = purchaseOrder?.vendor_id || payload.vendorId || ocrContext?.document_vendor_id || ocrContext?.matched_vendor_id;
-    if (payload.vendorId && purchaseOrder?.vendor_id && payload.vendorId !== purchaseOrder.vendor_id) {
-      throw new ApiError(400, 'Selected vendor does not belong to the selected Purchase Order.');
-    }
-    const amount = isOcrFlow
-      ? Number(ocrContext.amount)
-      : payload.amount !== undefined && payload.amount !== null && !isNaN(Number(payload.amount))
-        ? Number(payload.amount)
-      : Number(purchaseOrder?.amount || 0);
-    const effectiveInvoiceDate = isOcrFlow ? ocrContext.invoiceDate : payload.invoiceDate;
+    const effectiveInvoiceDate = isOcrFlow ? ocrContext.invoiceDate : (payload.invoiceDate || new Date().toISOString().split('T')[0]);
     const effectiveDueDate = isOcrFlow ? ocrContext.dueDate : payload.dueDate;
-    validateDateValue(effectiveInvoiceDate, 'Invoice Date');
+    if (!saveAsDraft) {
+      validateDateValue(effectiveInvoiceDate, 'Invoice Date');
+      validateDateValue(effectiveDueDate, 'Due Date');
+    }
 
-    // 2. Validate vendor
-    const vendor = vendorId ? await vendorRepository.findById(vendorId) : null;
-    if (!vendor) throw new ApiError(404, isOcrFlow ? 'Select an approved vendor before creating the OCR invoice.' : VENDOR_MESSAGES.NOT_FOUND);
-    if (vendor && vendor.status !== VENDOR_STATUS.APPROVED) {
-      throw new ApiError(400, 'Invoice can only be created for an approved vendor.');
-    }
-    const detectedVendorCode = isOcrFlow ? ocrVendorCodeFromContext(ocrContext) : String(payload.vendorCode || '').trim();
-    if (detectedVendorCode && vendor.vendor_code && detectedVendorCode.toUpperCase() !== String(vendor.vendor_code).trim().toUpperCase()) {
-      throw new ApiError(400, `Detected Vendor Code ${detectedVendorCode} does not match Vendor Master code ${vendor.vendor_code}.`);
-    }
-    debugInvoiceFlow('[INVOICE CREATE] Resolved Vendor', {
-      vendorId: vendor?.id || null,
-      vendorCode: vendor?.vendor_code || null,
-      status: vendor?.status || null,
-    });
-
-    // Check duplicate active invoice for this PO
-    if (effectivePurchaseOrderId) {
-      const existingInvoice = await prisma.invoice.findFirst({
-        where: { purchase_order_id: effectivePurchaseOrderId, deleted_at: null },
-      });
-      if (existingInvoice) {
-        throw new ApiError(400, `An invoice (${existingInvoice.invoice_number}) already exists for this Purchase Order.`);
-      }
-    }
     const effectiveInvoiceNumber = isOcrFlow ? ocrContext.invoiceNumber : payload.invoiceNumber;
-    if (effectiveInvoiceNumber) {
-      const duplicateInvoiceNumber = await prisma.invoice.findFirst({
-        where: {
-          invoice_number: { equals: effectiveInvoiceNumber.trim(), mode: 'insensitive' },
-          deleted_at: null,
-        },
-        select: { invoice_number: true, vendor_id: true },
-      });
-      if (duplicateInvoiceNumber) {
-        throw new ApiError(409, `Duplicate invoice detected: invoice number ${duplicateInvoiceNumber.invoice_number} already exists.`);
-      }
-    }
-    // 3. Business Workflow Prerequisites Check (Task 9)
-    // OCR creation still joins the existing PO -> DC -> GRN -> 3-way matching workflow.
-    // If the review page selected a specific database document, validate that exact record.
-    const deliveryChallan = payload.deliveryChallanId
-      ? await prisma.deliveryChallan.findFirst({
-          where: {
-            id: payload.deliveryChallanId,
-            purchase_order_id: effectivePurchaseOrderId,
-            deleted_at: null,
-          },
-        })
-      : await prisma.deliveryChallan.findFirst({
-          where: { purchase_order_id: effectivePurchaseOrderId, deleted_at: null },
-          orderBy: { created_at: 'desc' },
-        });
-    if (!deliveryChallan) {
-      throw new ApiError(400, payload.deliveryChallanId
-        ? 'Selected Delivery Challan does not belong to this Purchase Order or is not available.'
-        : 'Delivery Challan has not been created for this Purchase Order.');
-    }
-    debugInvoiceFlow('[INVOICE CREATE] Resolved Delivery Challan', {
-      deliveryChallanId: deliveryChallan?.id || null,
-      deliveryChallanNumber: deliveryChallan?.delivery_challan_number || null,
-      purchaseOrderId: deliveryChallan?.purchase_order_id || null,
-    });
-
-    const grn = payload.grnId
-      ? await prisma.goodsReceiptNote.findFirst({
-          where: {
-            id: payload.grnId,
-            purchase_order_id: effectivePurchaseOrderId,
-            deleted_at: null,
-          },
-        })
-      : await prisma.goodsReceiptNote.findFirst({
-          where: { purchase_order_id: effectivePurchaseOrderId, deleted_at: null },
-          orderBy: { created_at: 'desc' },
-        });
-    if (!grn) {
-      throw new ApiError(400, payload.grnId
-        ? 'Selected GRN does not belong to this Purchase Order or is not available.'
-        : 'Goods Receipt Note (GRN) is missing for this Purchase Order.');
-    }
-
-    // 4. Determine highest approval role required
-    const requiredApprovalRole = getRequiredInvoiceApprovalRole(amount);
-
-    const initialStatus = INVOICE_STATUS.PENDING_THREE_WAY_MATCH;
-    const currentApprovalLevel = null;
-    if (isOcrFlow) {
-      ocrLog('API', 'Invoice transaction started', {
-        ocrDocumentId: ocrContext.document_id,
-        ocrExtractionId: ocrContext.extraction_id,
-        purchaseOrderId: effectivePurchaseOrderId,
-        vendorId,
-      });
-    }
-    debugInvoiceFlow('[INVOICE CREATE] Resolved GRN', {
+    await this._assertNoDuplicateInvoiceForPoOrGrn({
+      purchaseOrderId: effectivePurchaseOrderId,
       grnId: grn?.id || null,
-      grnNumber: grn?.grn_number || null,
-      purchaseOrderId: grn?.purchase_order_id || null,
+      vendorId,
+      invoiceNumber: effectiveInvoiceNumber,
     });
+
+    const submittedLineItems = isOcrFlow ? ocrContext.lineItems : (Array.isArray(payload.lineItems) ? payload.lineItems : []);
+    const verifiedLineItems = submittedLineItems.map(normalizeInvoiceItemForMatching);
+    const baseTaxSummary = safeJson(isOcrFlow ? ocrContext.taxSummary : payload.taxSummary, {}) || {};
+    const computedGrandTotal = isOcrFlow
+      ? Number(ocrContext.amount)
+      : payload.amount !== undefined && payload.amount !== null && !isNaN(Number(payload.amount)) && Number(payload.amount) > 0
+        ? Number(payload.amount)
+        : Number(baseTaxSummary.grandTotal || purchaseOrder.amount || 0);
+    const amount = computedGrandTotal;
+
+    const verifiedTaxSummary = {
+      ...baseTaxSummary,
+      ...(grn ? { grnId: grn.id, grnNumber: grn.grn_number } : {}),
+      department: baseTaxSummary.department || purchaseOrder.department || purchaseOrder.product_request?.department || null,
+      paymentTerms: payload.paymentTerms || baseTaxSummary.paymentTerms || purchaseOrder.payment_terms || vendor.payment_terms || null,
+      grandTotal: amount,
+      total: amount,
+      invoiceTotal: amount,
+    };
+
+    const requiredApprovalRole = getRequiredInvoiceApprovalRole(amount);
+    const initialStatus = saveAsDraft ? INVOICE_STATUS.DRAFT : INVOICE_STATUS.PENDING_THREE_WAY_MATCH;
+    const currentApprovalLevel = null;
 
     let createdInvoice = null;
     try {
       createdInvoice = await invoiceRepository.transaction(async (tx) => {
-      let seqVal = null;
-      try {
-        const res = await tx.$queryRaw`SELECT nextval('invoice_number_seq')::text AS nextval`;
-        if (res && res[0] && res[0].nextval) {
-          seqVal = String(res[0].nextval).padStart(6, '0');
-        }
-      } catch (_e) {
-        seqVal = Date.now().toString().slice(-6);
-      }
-      const invoiceNum = effectiveInvoiceNumber?.trim() || `INV-${new Date().getFullYear()}-${seqVal || '000001'}`;
-      const invoiceFile = req?.files?.invoiceFile?.[0] || req?.file || null;
-      const submittedLineItems = isOcrFlow ? ocrContext.lineItems : payload.lineItems;
-      invoiceLog('Final invoice items received', {
-        invoiceCreationMethod: payload.invoiceCreationMethod || 'MANUAL',
-        itemCount: Array.isArray(submittedLineItems) ? submittedLineItems.length : 0,
-        source: isOcrFlow ? 'OCR_REVIEW_FORM' : 'MANUAL_FORM',
-      });
-      if (!Array.isArray(submittedLineItems) || !submittedLineItems.length) {
-        throw new ApiError(400, 'Submitted invoice line items are required. Purchase Order items are reference values only.');
-      }
-      const verifiedLineItems = submittedLineItems.map(normalizeInvoiceItemForMatching);
-      const verifiedTaxSummary = safeJson(isOcrFlow ? ocrContext.taxSummary : payload.taxSummary, {});
-      const finalOcrInvoiceDraft = isOcrFlow
-        ? {
-            ...(ocrContext.invoiceDraft || {}),
-            header: {
-              ...(ocrContext.invoiceDraft?.header || {}),
-              invoiceNumber: invoiceNum,
-              invoiceDate: ocrContext.invoiceDate || ocrContext.invoiceDraft?.header?.invoiceDate || null,
-              dueDate: ocrContext.dueDate || ocrContext.invoiceDraft?.header?.dueDate || null,
-              currency: ocrContext.currency || ocrContext.invoiceDraft?.header?.currency || purchaseOrder.currency || 'INR',
-              paymentTerms: ocrContext.invoiceDraft?.header?.paymentTerms || ocrContext.payment_terms || null,
-            },
-            references: {
-              ...(ocrContext.invoiceDraft?.references || {}),
-              poNumber: purchaseOrder.po_number,
-              grnNumber: grn.grn_number,
-              deliveryChallanNumber: deliveryChallan.delivery_challan_number,
-            },
+        const invoiceNum = effectiveInvoiceNumber?.trim() || await this._generateUniqueInvoiceNumber(tx);
+        const invoiceFile = req?.files?.invoiceFile?.[0] || req?.file || null;
+        const resolvedSource = payload.invoiceSource || (isOcrFlow ? 'UPLOADED_PDF' : 'MANUAL_ENTRY');
+        const preservedOcrFile = !invoiceFile && isOcrFlow && ocrContext?.file_reference
+          ? {
+              originalname: ocrContext.original_file_name || 'Uploaded Invoice.pdf',
+              filename: ocrContext.stored_file_name || ocrContext.file_reference.split('/').pop(),
+              url: ocrContext.file_reference,
+              mimetype: ocrContext.mime_type || ocrContext.file_type || 'application/pdf',
+              size: ocrContext.file_size ? Number(ocrContext.file_size) : null,
+            }
+          : null;
+        const activeAttachmentFile = invoiceFile
+          ? {
+              originalname: invoiceFile.originalname,
+              filename: invoiceFile.filename,
+              url: '/uploads/invoices/' + invoiceFile.filename,
+              mimetype: invoiceFile.mimetype,
+              size: invoiceFile.size,
+            }
+          : preservedOcrFile;
+
+        await this._assertNoDuplicateInvoiceForPoOrGrn({
+          purchaseOrderId: effectivePurchaseOrderId,
+          grnId: grn?.id || null,
+          vendorId,
+          invoiceNumber: invoiceNum,
+        });
+
+        if (!saveAsDraft) {
+          const invoiceValidationErrors = validateInvoiceItemsAndTotals({
             lineItems: verifiedLineItems,
-            totals: {
-              ...(ocrContext.invoiceDraft?.totals || {}),
-              ...(verifiedTaxSummary || {}),
-              grandTotal: amount,
-              total: amount,
-            },
-            verification: {
-              status: 'USER_VERIFIED',
-              verifiedBy: user.id,
-              verifiedAt: new Date().toISOString(),
-            },
+            taxSummary: verifiedTaxSummary,
+            amount,
+            strictTotalMatch: true,
+          });
+          if (invoiceValidationErrors.length) {
+            throw new ApiError(400, invoiceValidationErrors.join(' '));
           }
-        : null;
-      const [txVendor, txPurchaseOrder, txGrn, txDeliveryChallan, txDuplicateInvoice] = await Promise.all([
-        tx.vendor.findFirst({ where: { id: vendorId, deleted_at: null } }),
-        tx.purchaseOrder.findFirst({ where: { id: effectivePurchaseOrderId, deleted_at: null } }),
-        tx.goodsReceiptNote.findFirst({
-          where: { id: grn.id, purchase_order_id: effectivePurchaseOrderId, deleted_at: null },
-          include: { items: true, purchase_order: true, vendor: true },
-        }),
-        tx.deliveryChallan.findFirst({
-          where: { id: deliveryChallan.id, purchase_order_id: effectivePurchaseOrderId, deleted_at: null },
-          include: { items: true, purchase_order: true, vendor: true },
-        }),
-        tx.invoice.findFirst({
-          where: {
-            deleted_at: null,
-            OR: [
-              { purchase_order_id: effectivePurchaseOrderId },
-              { invoice_number: { equals: invoiceNum, mode: 'insensitive' } },
-            ],
+        }
+
+        const finalOcrInvoiceDraft = isOcrFlow
+          ? {
+              ...(ocrContext.invoiceDraft || {}),
+              header: {
+                ...(ocrContext.invoiceDraft?.header || {}),
+                invoiceNumber: invoiceNum,
+                invoiceDate: effectiveInvoiceDate || null,
+                dueDate: effectiveDueDate || null,
+                currency: ocrContext.currency || purchaseOrder.currency || 'INR',
+                paymentTerms: verifiedTaxSummary.paymentTerms || null,
+              },
+              references: {
+                ...(ocrContext.invoiceDraft?.references || {}),
+                poNumber: purchaseOrder.po_number,
+                grnNumber: grn?.grn_number || null,
+                deliveryChallanNumber: deliveryChallan?.delivery_challan_number || null,
+              },
+              lineItems: verifiedLineItems,
+              totals: verifiedTaxSummary,
+            }
+          : null;
+
+        const invoice = await tx.invoice.create({
+          data: {
+            invoice_number:          invoiceNum,
+            vendor_id:               vendorId,
+            purchase_order_id:       effectivePurchaseOrderId,
+            created_by_id:           user.id,
+            updated_by_id:           user.id,
+            amount,
+            currency:                (isOcrFlow ? ocrContext.currency : payload.currency) || purchaseOrder.currency || 'INR',
+            status:                  initialStatus,
+            required_approval_role:  requiredApprovalRole,
+            current_approval_level:  currentApprovalLevel,
+            three_way_match_status:  saveAsDraft ? 'NOT_STARTED' : THREE_WAY_MATCH_STATUS.PENDING,
+            admin_review_status:     saveAsDraft ? null : ADMIN_REVIEW_STATUS.PENDING,
+            invoice_date:            effectiveInvoiceDate ? new Date(effectiveInvoiceDate) : new Date(),
+            due_date:                effectiveDueDate ? new Date(effectiveDueDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+            description:             payload.description || payload.remarks || null,
+            invoice_total:           amount,
+            paid_amount:             0.00,
+            remaining_amount:        amount,
+            payment_status:          'UNPAID',
+            line_items:              verifiedLineItems,
+            tax_summary:             verifiedTaxSummary,
+            invoice_creation_method: payload.invoiceCreationMethod || 'MANUAL',
+            invoice_source:          resolvedSource,
+            invoice_category:        payload.invoiceCategory || 'TAX_INVOICE',
+            ocr_status:              payload.invoiceCreationMethod === 'OCR' ? invoiceOcrStatus(payload.ocrStatus || 'PARTIAL_DATA') : 'NOT_STARTED',
+            ocr_confidence:          payload.invoiceCreationMethod === 'OCR' ? Number(ocrContext.ocr_confidence || payload.ocrConfidence || 0) : null,
+            ocr_extracted_data:      isOcrFlow ? { documentId: ocrContext.document_id, invoiceDraft: finalOcrInvoiceDraft } : null,
+            file_url:                activeAttachmentFile?.url || null,
+            file_name:               activeAttachmentFile?.originalname || null,
+            file_mime:               activeAttachmentFile?.mimetype || null,
+            file_size:               activeAttachmentFile?.size || null,
           },
-          select: { id: true, invoice_number: true, purchase_order_id: true },
-        }),
-      ]);
-
-      if (!txVendor) throw new ApiError(404, 'Vendor was not found while creating the invoice.');
-      if (txVendor.status !== VENDOR_STATUS.APPROVED) {
-        throw new ApiError(400, 'Invoice can only be created for an approved vendor.');
-      }
-      if (!txPurchaseOrder) throw new ApiError(404, 'Purchase Order was not found while creating the invoice.');
-      if (txPurchaseOrder.vendor_id !== vendorId) {
-        throw new ApiError(400, 'Vendor does not belong to the selected Purchase Order.');
-      }
-      if (!txGrn) throw new ApiError(400, 'GRN validation failed while creating the invoice.');
-      if (!txDeliveryChallan) throw new ApiError(400, 'Delivery Challan validation failed while creating the invoice.');
-      if (txDuplicateInvoice) {
-        throw new ApiError(409, `Duplicate invoice detected: invoice ${txDuplicateInvoice.invoice_number} already exists.`);
-      }
-      if (!Array.isArray(verifiedLineItems) || !verifiedLineItems.length) {
-        throw new ApiError(400, 'Invoice items are required before creating the invoice.');
-      }
-      if (!Number.isFinite(amount) || amount <= 0) {
-        throw new ApiError(400, 'Valid invoice total is required before creating the invoice.');
-      }
-      invoiceLog('Validating invoice items', {
-        invoiceNumber: invoiceNum,
-        itemCount: verifiedLineItems.length,
-        submittedAmount: amount,
-      });
-      const invoiceValidationErrors = validateInvoiceItemsAndTotals({
-        lineItems: verifiedLineItems,
-        taxSummary: verifiedTaxSummary,
-        amount,
-        strictTotalMatch: true,
-      });
-      if (invoiceValidationErrors.length) {
-        throw new ApiError(400, invoiceValidationErrors.join(' '));
-      }
-      invoiceLog('Calculated totals', {
-        subtotal: verifiedTaxSummary?.subtotal ?? verifiedTaxSummary?.taxableAmount ?? null,
-        totalTax: verifiedTaxSummary?.totalTax ?? verifiedTaxSummary?.totalGst ?? verifiedTaxSummary?.taxTotal ?? null,
-        grandTotal: amount,
-      });
-      debugInvoiceFlow('[INVOICE CREATE] Transaction validation passed', {
-        vendorId: txVendor.id,
-        purchaseOrderId: txPurchaseOrder.id,
-        grnId: txGrn.id,
-        deliveryChallanId: txDeliveryChallan.id,
-        invoiceNumber: invoiceNum,
-        itemCount: verifiedLineItems.length,
-        amount,
-      });
-
-      invoiceLog('Saving invoice', {
-        invoiceNumber: invoiceNum,
-        purchaseOrderId: effectivePurchaseOrderId,
-        vendorId,
-        grnId: grn.id,
-        deliveryChallanId: deliveryChallan.id,
-        itemCount: verifiedLineItems.length,
-      });
-      let invoice = await tx.invoice.create({
-        data: {
-          invoice_number:        invoiceNum,
-
-          vendor_id:             vendorId,
-          purchase_order_id:     effectivePurchaseOrderId,
-          created_by_id:         user.id,
-          updated_by_id:         user.id,
-          amount:                amount,
-          currency:              (isOcrFlow ? ocrContext.currency : payload.currency) || purchaseOrder.currency || 'INR',
-          status:                initialStatus,
-          required_approval_role: requiredApprovalRole,
-          current_approval_level: currentApprovalLevel,
-          three_way_match_status: THREE_WAY_MATCH_STATUS.PENDING,
-          admin_review_status:    ADMIN_REVIEW_STATUS.APPROVED,
-          invoice_date:          new Date(effectiveInvoiceDate),
-          due_date:              effectiveDueDate ? new Date(effectiveDueDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-          description:           payload.remarks || payload.description || null,
-          invoice_total:         amount,
-          paid_amount:           0.00,
-          remaining_amount:      amount,
-          payment_status:        'UNPAID',
-          line_items:            verifiedLineItems,
-          tax_summary:           verifiedTaxSummary,
-          invoice_creation_method: payload.invoiceCreationMethod || 'MANUAL',
-          invoice_source:        payload.invoiceSource || 'MANUAL_ENTRY',
-          invoice_category:      payload.invoiceCategory || 'TAX_INVOICE',
-          ocr_status:             payload.invoiceCreationMethod === 'OCR' ? invoiceOcrStatus(payload.ocrStatus || 'PARTIAL_DATA') : 'NOT_STARTED',
-          ocr_confidence:         payload.invoiceCreationMethod === 'OCR' ? Number(ocrContext.ocr_confidence || payload.ocrConfidence || 0) : null,
-          ocr_extracted_data:     payload.invoiceCreationMethod === 'OCR'
-            ? {
-                documentId: ocrContext.document_id,
-                extractionId: ocrContext.extraction_id,
-                draftId: ocrContext.draft_id,
-                structuredData: ocrContext.structuredData,
-                invoiceDraft: finalOcrInvoiceDraft,
-                finalInvoiceData: finalOcrInvoiceDraft,
-                extractionSummary: ocrContext.extractionSummary,
-                verification: {
-                  status: 'USER_VERIFIED',
-                  verifiedBy: user.id,
-                  verifiedAt: new Date().toISOString(),
-                },
-                selectedDatabaseDocuments: {
-                  grnId: grn.id,
-                  grnNumber: grn.grn_number,
-                  deliveryChallanId: deliveryChallan.id,
-                  deliveryChallanNumber: deliveryChallan.delivery_challan_number,
-                },
-              }
-            : null,
-          file_url:               invoiceFile ? `/uploads/invoices/${invoiceFile.filename}` : null,
-          file_name:              invoiceFile?.originalname || null,
-          file_mime:              invoiceFile?.mimetype || null,
-          file_size:              invoiceFile?.size || null,
-        },
-        include: { vendor: true, purchase_order: true },
-      });
-      debugInvoiceFlow('[DB] Invoice created', {
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.invoice_number,
-        purchaseOrderId: effectivePurchaseOrderId,
-        vendorId,
-      });
-      debugInvoiceFlow('[DB] Invoice items created', {
-        invoiceId: invoice.id,
-        itemStorage: 'invoices.line_items',
-        itemCount: Array.isArray(verifiedLineItems) ? verifiedLineItems.length : 0,
-      });
-      invoiceLog('Invoice items saved', {
-        invoiceId: invoice.id,
-        itemStorage: 'invoices.line_items',
-        itemCount: Array.isArray(verifiedLineItems) ? verifiedLineItems.length : 0,
-      });
-
-      if (isOcrFlow) {
-        ocrLog('API', 'Invoice row created', {
-          invoiceId: invoice.id,
-          ocrDocumentId: ocrContext.document_id,
-          purchaseOrderId: effectivePurchaseOrderId,
-          vendorId,
+          include: { vendor: true, purchase_order: true },
         });
-        ocrLog('API', 'Invoice created in DB', {
-          invoiceId: invoice.id,
-          invoiceNumber: invoice.invoice_number,
-          ocrDocumentId: ocrContext.document_id,
-        });
-        if (ocrContext.draft_id) {
-          const updatedDraftCount = await tx.$executeRawUnsafe(
-            `UPDATE ocr_invoice_drafts
-               SET invoice_id = $1,
-                   draft_status = 'CREATED',
-                   selected_grn_id = $2,
-                   selected_delivery_challan_id = $3,
-                   invoice_draft = $4::jsonb,
-                   updated_at = NOW()
-             WHERE id = $5
-               AND deleted_at IS NULL
-               AND ($6::text IS NULL OR created_by_id = $6 OR $7::text IN ('SUPER_ADMIN','FINANCE_HEAD'))`,
+
+        if (activeAttachmentFile) {
+          await tx.invoiceAttachment.create({
+            data: {
+              invoice_id: invoice.id,
+              purchase_order_id: effectivePurchaseOrderId,
+              vendor_id: vendorId,
+              invoice_creation_method: payload.invoiceCreationMethod || 'MANUAL',
+              invoice_category: payload.invoiceCategory || 'TAX_INVOICE',
+              invoice_source: resolvedSource,
+              attachment_type: 'INVOICE',
+              original_file_name: activeAttachmentFile.originalname,
+              stored_file_name: activeAttachmentFile.filename,
+              file_url: activeAttachmentFile.url,
+              file_type: activeAttachmentFile.mimetype,
+              file_size: activeAttachmentFile.size,
+              uploaded_by_id: user.id,
+            },
+          });
+        }
+
+        if (isOcrFlow && ocrContext?.document_id) {
+          await tx.$executeRawUnsafe(
+            'UPDATE ocr_documents SET invoice_id = $1, purchase_order_id = $2, vendor_id = $3, updated_at = NOW() WHERE id = $4 AND deleted_at IS NULL',
             invoice.id,
-            grn.id,
-            deliveryChallan.id,
-            JSON.stringify(finalOcrInvoiceDraft),
-            ocrContext.draft_id,
-            user?.id || null,
-            user?.role || null,
+            effectivePurchaseOrderId,
+            vendorId,
+            ocrContext.document_id,
           );
-          if (!updatedDraftCount) {
-            throw new ApiError(404, 'OCR invoice draft not found or not accessible for this user.');
-          }
         }
-        const updatedExtractionCount = await tx.$executeRawUnsafe(
-          `UPDATE ocr_extractions
-              SET invoice_draft = $1::jsonb,
-                  updated_at = NOW()
-            WHERE id = $2
-              AND ocr_document_id = $3
-              AND deleted_at IS NULL`,
-          JSON.stringify(finalOcrInvoiceDraft),
-          ocrContext.extraction_id,
-          ocrContext.document_id,
-        );
-        if (!updatedExtractionCount) {
-          throw new ApiError(404, 'OCR extraction not found while linking invoice metadata.');
-        }
-        const updatedDocumentCount = await tx.$executeRawUnsafe(
-          `UPDATE ocr_documents
-              SET invoice_id = $1,
-                  purchase_order_id = $2,
-                  vendor_id = $3,
-                  updated_at = NOW()
-            WHERE id = $4
-              AND deleted_at IS NULL`,
-          invoice.id,
-          effectivePurchaseOrderId,
-          vendorId,
-          ocrContext.document_id,
-        );
-        if (!updatedDocumentCount) {
-          throw new ApiError(404, 'OCR document not found while linking invoice.');
-        }
-        ocrLog('DB', 'OCR document linked to invoice', {
-          invoiceId: invoice.id,
-          ocrDocumentId: ocrContext.document_id,
-          purchaseOrderId: effectivePurchaseOrderId,
-          vendorId,
+
+        await writeAuditLog(tx, {
+          entityId:   invoice.id,
+          action:     saveAsDraft ? 'draft_created' : 'created',
+          fromStatus: null,
+          toStatus:   saveAsDraft ? INVOICE_STATUS.DRAFT : INVOICE_STATUS.SUBMITTED,
+          userId:     user.id,
+          remarks:    (saveAsDraft ? 'Invoice draft saved' : 'Invoice created and submitted') + ' for PO ' + purchaseOrder.po_number + (grn ? ' and GRN ' + grn.grn_number : '') + '.',
+          req,
         });
-      }
 
-      await writeAuditLog(tx, {
-        entityId:   invoice.id,
-        action:     'created',
-        fromStatus: null,
-        toStatus:   initialStatus,
-        userId:     user.id,
-        remarks:    `Invoice created for PO ${purchaseOrder.po_number}. Approval level: ${currentApprovalLevel}.`,
-        req,
-      });
+        if (!saveAsDraft) {
+          await writeAuditLog(tx, {
+            entityId:   invoice.id,
+            action:     'submitted_for_matching',
+            fromStatus: INVOICE_STATUS.SUBMITTED,
+            toStatus:   INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
+            userId:     user.id,
+            remarks:    'Submitted to Three-Way Matching (' + (grn?.grn_number || 'PO ' + purchaseOrder.po_number) + ').',
+            req,
+          });
+        }
 
-      return invoice;
+        return invoice;
       });
     } catch (error) {
-      console.error('[OCR API] Invoice transaction rolled back', {
+      console.error('[InvoiceService] Invoice creation rolled back', {
         invoiceCreationMethod: payload.invoiceCreationMethod || 'MANUAL',
         purchaseOrderId: effectivePurchaseOrderId || null,
         vendorId: vendorId || null,
-        ocrDocumentId: ocrContext?.document_id || null,
-        ocrDraftId: ocrContext?.draft_id || null,
         reason: error?.message || 'Unknown invoice creation error',
       });
       throw error;
     }
 
-    try {
-      invoiceLog('Starting 3-way matching', {
-        invoiceId: createdInvoice.id,
-        purchaseOrderId: effectivePurchaseOrderId,
-        grnId: grn.id,
-        deliveryChallanId: deliveryChallan.id,
-      });
-      if (isOcrFlow) {
-        ocrLog('MATCH', 'Shared three-way matching started', {
-          invoiceId: createdInvoice.id,
-          purchaseOrderId: effectivePurchaseOrderId,
-          grnId: grn.id,
-          deliveryChallanId: deliveryChallan.id,
-        });
+    if (!saveAsDraft) {
+      try {
+        await matchingService.startMatching(
+          createdInvoice.id,
+          grn?.id || null,
+          user,
+          req,
+          deliveryChallan?.id || null,
+        );
+      } catch (matchErr) {
+        console.warn('[InvoiceService] Automatic 3-way matching note:', matchErr?.message);
       }
-      await matchingService.startMatching(createdInvoice.id, grn.id, user, req, deliveryChallan.id);
-      invoiceLog('Matching completed', {
-        invoiceId: createdInvoice.id,
-        purchaseOrderId: effectivePurchaseOrderId,
-        grnId: grn.id,
-        deliveryChallanId: deliveryChallan.id,
-      });
-    } catch (matchErr) {
-      console.warn('[InvoiceService] Automatic 3-way matching note:', matchErr?.message);
-    }
-
-    if (isOcrFlow) {
-      ocrLog('API', 'Invoice creation successful', {
-        invoiceId: createdInvoice.id,
-        ocrDocumentId: ocrContext.document_id,
-        purchaseOrderId: effectivePurchaseOrderId,
-        vendorId,
-        threeWayMatchStatus: createdInvoice.three_way_match_status,
-      });
-      ocrLog('API', 'OCR invoice saved', {
-        invoiceId: createdInvoice.id,
-        invoiceNumber: createdInvoice.invoice_number,
-        ocrDocumentId: ocrContext.document_id,
-        purchaseOrderId: effectivePurchaseOrderId,
-        vendorId,
-        threeWayMatchStatus: createdInvoice.three_way_match_status,
-      });
     }
 
     const completeInvoice = await invoiceRepository.findById(createdInvoice.id);
     return buildInvoiceDetailPayload(completeInvoice);
+  }
+
+  async updateInvoice(id, payload, user, req = null) {
+    const existing = await invoiceRepository.findById(id);
+    if (!existing) throw new ApiError(404, 'Invoice not found.');
+    if (existing.deleted_at) throw new ApiError(400, 'Cannot edit a deleted invoice.');
+
+    if (user.role !== ROLES.SUPER_ADMIN && existing.created_by_id !== user.id) {
+      throw new ApiError(403, 'You can only edit invoices you created.');
+    }
+
+    const editableStatuses = new Set([
+      INVOICE_STATUS.DRAFT,
+      INVOICE_STATUS.ON_HOLD,
+      INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
+      INVOICE_STATUS.PENDING_ADMIN_REVIEW,
+    ]);
+    const currentStatus = String(existing.status || '').toUpperCase();
+    const matchReviewStatus = String(existing.three_way_matches?.[0]?.admin_review_status || existing.admin_review_status || '').toUpperCase();
+    const hasApprovalAction = Boolean(existing.team_lead_approver_id || existing.manager_approver_id || existing.finance_head_approver_id);
+    const hasPayments = Array.isArray(existing.payments) && existing.payments.length > 0;
+    if (
+      !editableStatuses.has(currentStatus) ||
+      hasApprovalAction ||
+      hasPayments ||
+      (currentStatus === INVOICE_STATUS.PENDING_ADMIN_REVIEW && matchReviewStatus === 'APPROVED')
+    ) {
+      throw new ApiError(400, 'Invoice cannot be edited after finance verification or approval has progressed.');
+    }
+
+    const saveAsDraft = currentStatus === INVOICE_STATUS.DRAFT
+      ? Boolean(payload.saveAsDraft !== false && payload.saveAsDraft !== 'false')
+      : Boolean(payload.saveAsDraft === true || payload.saveAsDraft === 'true');
+
+    const effectivePurchaseOrderId = payload.purchaseOrderId || existing.purchase_order_id;
+    const existingSummary = safeJson(existing.tax_summary, {}) || {};
+    const { purchaseOrder, vendorId, grn, deliveryChallan } = await this._resolvePoGrnAndDc({
+      purchaseOrderId: effectivePurchaseOrderId,
+      vendorIdParam: payload.vendorId || existing.vendor_id,
+      grnId: payload.grnId || existingSummary.grnId || existing.three_way_matches?.[0]?.grn_id,
+      deliveryChallanId: payload.deliveryChallanId || existing.three_way_matches?.[0]?.delivery_challan_id,
+      saveAsDraft,
+    });
+
+    const effectiveInvoiceNumber = payload.invoiceNumber?.trim() || existing.invoice_number;
+    await this._assertNoDuplicateInvoiceForPoOrGrn({
+      purchaseOrderId: effectivePurchaseOrderId,
+      grnId: grn?.id || null,
+      vendorId,
+      invoiceNumber: effectiveInvoiceNumber,
+      excludeInvoiceId: id,
+    });
+
+    const rawLineItems = Array.isArray(payload.lineItems) ? payload.lineItems : (Array.isArray(existing.line_items) ? existing.line_items : []);
+    const verifiedLineItems = rawLineItems.map(normalizeInvoiceItemForMatching);
+    const incomingSummary = safeJson(payload.taxSummary, {}) || {};
+    const amount = payload.amount !== undefined && payload.amount !== null && !isNaN(Number(payload.amount)) && Number(payload.amount) > 0
+      ? Number(payload.amount)
+      : Number(incomingSummary.grandTotal || existing.invoice_total || existing.amount || 0);
+
+    const mergedTaxSummary = {
+      ...existingSummary,
+      ...incomingSummary,
+      ...(grn ? { grnId: grn.id, grnNumber: grn.grn_number } : {}),
+      department: incomingSummary.department || existingSummary.department || purchaseOrder.department || purchaseOrder.product_request?.department || null,
+      paymentTerms: payload.paymentTerms || incomingSummary.paymentTerms || existingSummary.paymentTerms || purchaseOrder.payment_terms || null,
+      grandTotal: amount,
+      total: amount,
+      invoiceTotal: amount,
+    };
+
+    const effectiveInvoiceDate = payload.invoiceDate || existing.invoice_date;
+    const effectiveDueDate = payload.dueDate || existing.due_date;
+    if (!saveAsDraft) {
+      validateDateValue(effectiveInvoiceDate, 'Invoice Date');
+      validateDateValue(effectiveDueDate, 'Due Date');
+      const errors = validateInvoiceItemsAndTotals({
+        lineItems: verifiedLineItems,
+        taxSummary: mergedTaxSummary,
+        amount,
+        strictTotalMatch: true,
+      });
+      if (errors.length) {
+        throw new ApiError(400, errors.join(' '));
+      }
+    }
+
+    const invoiceFile = req?.files?.invoiceFile?.[0] || req?.file || null;
+    const targetStatus = saveAsDraft ? INVOICE_STATUS.DRAFT : INVOICE_STATUS.PENDING_THREE_WAY_MATCH;
+    const existingOcrData = safeJson(existing.ocr_extracted_data, {}) || {};
+    const linkedOcrDocumentId = payload.ocrDocumentId || existingOcrData.documentId || null;
+    if (existing.invoice_creation_method === 'OCR') {
+      if (!linkedOcrDocumentId) {
+        throw new ApiError(400, 'Saved OCR document reference is required to update or submit an OCR invoice.');
+      }
+      const ocrDocRows = await prisma.$queryRawUnsafe(
+        'SELECT id, processing_status, ocr_status, file_reference, invoice_id FROM ocr_documents WHERE id = $1 AND deleted_at IS NULL LIMIT 1',
+        linkedOcrDocumentId,
+      );
+      const ocrDoc = ocrDocRows?.[0];
+      if (!ocrDoc) {
+        throw new ApiError(404, 'Linked OCR document was not found.');
+      }
+      if (ocrDoc.invoice_id && ocrDoc.invoice_id !== id) {
+        throw new ApiError(409, 'This OCR document is already linked to another invoice.');
+      }
+      if (['FAILED', 'NOT_STARTED'].includes(ocrDoc.processing_status)) {
+        throw new ApiError(400, `Linked OCR document cannot be submitted in status ${ocrDoc.processing_status}.`);
+      }
+    }
+
+    const updated = await invoiceRepository.transaction(async (tx) => {
+      const saved = await tx.invoice.update({
+        where: { id },
+        data: {
+          invoice_number:         effectiveInvoiceNumber,
+          purchase_order_id:      effectivePurchaseOrderId,
+          vendor_id:              vendorId,
+          amount,
+          invoice_total:          amount,
+          remaining_amount:       Math.max(0, amount - Number(existing.paid_amount || 0)),
+          currency:               payload.currency || existing.currency || 'INR',
+          invoice_category:       payload.invoiceCategory || existing.invoice_category || 'TAX_INVOICE',
+          invoice_date:           effectiveInvoiceDate ? new Date(effectiveInvoiceDate) : existing.invoice_date,
+          due_date:               effectiveDueDate ? new Date(effectiveDueDate) : existing.due_date,
+          description:            payload.description ?? payload.remarks ?? existing.description,
+          line_items:             verifiedLineItems,
+          tax_summary:            mergedTaxSummary,
+          required_approval_role: getRequiredInvoiceApprovalRole(amount),
+          status:                 targetStatus,
+          three_way_match_status: saveAsDraft ? 'NOT_STARTED' : THREE_WAY_MATCH_STATUS.PENDING,
+          admin_review_status:    saveAsDraft ? null : ADMIN_REVIEW_STATUS.PENDING,
+          updated_by_id:          user.id,
+          ...(invoiceFile ? {
+            file_url: '/uploads/invoices/' + invoiceFile.filename,
+            file_name: invoiceFile.originalname,
+            file_mime: invoiceFile.mimetype,
+            file_size: invoiceFile.size,
+          } : {}),
+        },
+        include: { vendor: true, purchase_order: true },
+      });
+
+      if (invoiceFile) {
+        await tx.invoiceAttachment.create({
+          data: {
+            invoice_id: id,
+            purchase_order_id: effectivePurchaseOrderId,
+            vendor_id: vendorId,
+            invoice_creation_method: existing.invoice_creation_method || 'MANUAL',
+            invoice_category: payload.invoiceCategory || existing.invoice_category || 'TAX_INVOICE',
+            invoice_source: 'UPLOADED_PDF',
+            attachment_type: 'INVOICE',
+            original_file_name: invoiceFile.originalname,
+            stored_file_name: invoiceFile.filename,
+            file_url: '/uploads/invoices/' + invoiceFile.filename,
+            file_type: invoiceFile.mimetype,
+            file_size: invoiceFile.size,
+            uploaded_by_id: user.id,
+          },
+        });
+      }
+
+      if (existing.invoice_creation_method === 'OCR' && linkedOcrDocumentId) {
+        await tx.$executeRawUnsafe(
+          'UPDATE ocr_documents SET invoice_id = $1, purchase_order_id = $2, vendor_id = $3, updated_at = NOW() WHERE id = $4 AND deleted_at IS NULL',
+          id,
+          effectivePurchaseOrderId,
+          vendorId,
+          linkedOcrDocumentId,
+        );
+      }
+
+      await writeAuditLog(tx, {
+        entityId:   id,
+        action:     saveAsDraft ? 'draft_updated' : 'submitted',
+        fromStatus: existing.status,
+        toStatus:   targetStatus,
+        userId:     user.id,
+        remarks:    payload.reason || (saveAsDraft ? 'Invoice draft updated.' : 'Invoice updated and submitted for Three-Way Matching.'),
+        req,
+      });
+
+      return saved;
+    });
+
+    if (!saveAsDraft) {
+      try {
+        const latestMatchId = existing.three_way_matches?.[0]?.id;
+        if (latestMatchId) {
+          await matchingService.recalculateMatching(
+            latestMatchId,
+            grn?.id || null,
+            user,
+            req,
+            deliveryChallan?.id || null,
+          );
+        } else {
+          await matchingService.startMatching(
+            updated.id,
+            grn?.id || null,
+            user,
+            req,
+            deliveryChallan?.id || null,
+          );
+        }
+      } catch (matchErr) {
+        console.warn('[InvoiceService] Update 3-way matching note:', matchErr?.message);
+      }
+    }
+
+    const completeInvoice = await invoiceRepository.findById(id);
+    return buildInvoiceDetailPayload(completeInvoice);
+  }
+
+  async submitInvoice(id, user, req = null) {
+    const existing = await invoiceRepository.findById(id);
+    if (!existing) throw new ApiError(404, 'Invoice not found.');
+    if (existing.deleted_at) throw new ApiError(400, 'Cannot submit a deleted invoice.');
+    if (user.role !== ROLES.SUPER_ADMIN && existing.created_by_id !== user.id) {
+      throw new ApiError(403, 'You can only submit invoices you created.');
+    }
+
+    const currentStatus = String(existing.status || '').toUpperCase();
+    if (![INVOICE_STATUS.DRAFT, INVOICE_STATUS.ON_HOLD, INVOICE_STATUS.PENDING_THREE_WAY_MATCH].includes(currentStatus)) {
+      throw new ApiError(400, 'Invoice in status ' + existing.status + ' cannot be submitted.');
+    }
+
+    const existingSummary = safeJson(existing.tax_summary, {}) || {};
+    const { grn, deliveryChallan } = await this._resolvePoGrnAndDc({
+      purchaseOrderId: existing.purchase_order_id,
+      vendorIdParam: existing.vendor_id,
+      grnId: existingSummary.grnId || existing.three_way_matches?.[0]?.grn_id,
+      deliveryChallanId: existing.three_way_matches?.[0]?.delivery_challan_id,
+      saveAsDraft: false,
+    });
+
+    await this._assertNoDuplicateInvoiceForPoOrGrn({
+      purchaseOrderId: existing.purchase_order_id,
+      grnId: grn?.id || null,
+      vendorId: existing.vendor_id,
+      invoiceNumber: existing.invoice_number,
+      excludeInvoiceId: id,
+    });
+
+    validateDateValue(existing.invoice_date, 'Invoice Date');
+    validateDateValue(existing.due_date, 'Due Date');
+
+    const lineItems = (Array.isArray(existing.line_items) ? existing.line_items : []).map(normalizeInvoiceItemForMatching);
+    const amount = Number(existing.invoice_total || existing.amount || 0);
+    const validationErrors = validateInvoiceItemsAndTotals({
+      lineItems,
+      taxSummary: existingSummary,
+      amount,
+      strictTotalMatch: true,
+    });
+    if (validationErrors.length) {
+      throw new ApiError(400, validationErrors.join(' '));
+    }
+
+    await invoiceRepository.transaction(async (tx) => {
+      await tx.invoice.update({
+        where: { id },
+        data: {
+          status: INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
+          three_way_match_status: THREE_WAY_MATCH_STATUS.PENDING,
+          admin_review_status: ADMIN_REVIEW_STATUS.PENDING,
+          required_approval_role: getRequiredInvoiceApprovalRole(amount),
+          current_approval_level: null,
+          updated_by_id: user.id,
+          tax_summary: {
+            ...existingSummary,
+            ...(grn ? { grnId: grn.id, grnNumber: grn.grn_number } : {}),
+          },
+        },
+      });
+
+      await writeAuditLog(tx, {
+        entityId: id,
+        action: 'submitted',
+        fromStatus: existing.status,
+        toStatus: INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
+        userId: user.id,
+        remarks: 'Invoice submitted to Three-Way Matching.',
+        req,
+      });
+    });
+
+    const latestMatchId = existing.three_way_matches?.[0]?.id;
+    if (latestMatchId) {
+      await matchingService.recalculateMatching(latestMatchId, grn?.id || null, user, req, deliveryChallan?.id || null);
+    } else {
+      await matchingService.startMatching(id, grn?.id || null, user, req, deliveryChallan?.id || null);
+    }
+
+    const completeInvoice = await invoiceRepository.findById(id);
+    return buildInvoiceDetailPayload(completeInvoice);
+  }
+
+  async holdInvoice(id, user, remarks, req = null) {
+    const invoice = await invoiceRepository.findById(id);
+    if (!invoice) throw new ApiError(404, 'Invoice not found.');
+    if (invoice.deleted_at) throw new ApiError(400, 'Cannot hold a deleted invoice.');
+    if (![ROLES.FINANCE_HEAD, ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.SUPER_ADMIN].includes(user.role)) {
+      throw new ApiError(403, 'You do not have permission to put this invoice on hold.');
+    }
+    if (!String(remarks || '').trim()) {
+      throw new ApiError(400, 'Hold remarks are required.');
+    }
+
+    const currentStatus = invoice.status;
+    if (!isValidStatusTransition(currentStatus, INVOICE_STATUS.ON_HOLD)) {
+      throw new ApiError(400, 'Cannot place invoice on hold from status ' + currentStatus + '.');
+    }
+
+    const resultInvoice = await invoiceRepository.transaction(async (tx) => {
+      const updated = await tx.invoice.update({
+        where: { id },
+        data: {
+          status: INVOICE_STATUS.ON_HOLD,
+          matching_remarks: remarks.trim(),
+          admin_remarks: user.role === ROLES.FINANCE_HEAD || user.role === ROLES.SUPER_ADMIN ? remarks.trim() : invoice.admin_remarks,
+          updated_by_id: user.id,
+        },
+        include: { vendor: true, purchase_order: true },
+      });
+
+      await writeAuditLog(tx, {
+        entityId: id,
+        action: 'on_hold',
+        fromStatus: currentStatus,
+        toStatus: INVOICE_STATUS.ON_HOLD,
+        userId: user.id,
+        remarks: 'Placed on hold by ' + user.role + ': ' + remarks.trim(),
+        req,
+      });
+
+      return updated;
+    });
+
+    const actor = ((user.first_name || '') + ' ' + (user.last_name || '')).trim() || user.role;
+    notificationService.notifyInvoiceStatusChange(resultInvoice, INVOICE_STATUS.ON_HOLD, actor).catch(() => {});
+    return buildInvoiceDetailPayload(await invoiceRepository.findById(id));
   }
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -1058,7 +1313,10 @@ class InvoiceService {
 
     const where = {
       deleted_at: null,
-      status: { not: 'cancelled' },
+      ...(query.vendorId && { vendor_id: query.vendorId }),
+      status: {
+        in: ['created', 'approved', 'APPROVED', 'partially_received', 'received', 'issued', 'COMPLETED'],
+      },
       ...(search && {
         OR: [
           { po_number: { contains: search, mode: 'insensitive' } },
@@ -1070,14 +1328,10 @@ class InvoiceService {
       }),
     };
 
-    console.debug("[InvoiceService] Repository Query Filter (where)", JSON.stringify(where, null, 2));
-
     const { purchaseOrders } = await purchaseOrderRepository.findAll({
       where,
       take: limit,
     });
-
-    console.debug("[InvoiceService] Prisma Query result length", { count: purchaseOrders.length });
 
     return purchaseOrders;
   }
@@ -1164,7 +1418,11 @@ class InvoiceService {
     if (!invoice) throw new ApiError(404, 'Invoice not found.');
     if (invoice.deleted_at) throw new ApiError(400, 'Cannot approve a deleted invoice.');
 
-    const currentLevel = invoice.current_approval_level || getCurrentApprovalLevel(invoice.status);
+    const currentLevel = invoice.current_approval_level
+      || getCurrentApprovalLevel(invoice.status)
+      || (String(invoice.status || '').toUpperCase() === INVOICE_STATUS.ON_HOLD
+        ? getRequiredInvoiceApprovalRole(invoice.amount)
+        : null);
 
     console.log("Invoice Status =", invoice.status);
 
@@ -1193,11 +1451,12 @@ class InvoiceService {
             : INVOICE_STATUS.PENDING_TEAM_LEAD)
       : currentStatus;
 
+    const payableAmount = Number(invoice.invoice_total || invoice.amount || 0);
     let nextStatus;
     if (currentLevel === 'TEAM_LEAD') {
-      nextStatus = invoice.amount <= 10000 ? INVOICE_STATUS.APPROVED : INVOICE_STATUS.PENDING_MANAGER;
+      nextStatus = payableAmount <= INVOICE_APPROVAL_LIMITS.TEAM_LEAD_MAX ? INVOICE_STATUS.APPROVED : INVOICE_STATUS.PENDING_MANAGER;
     } else if (currentLevel === 'MANAGER') {
-      nextStatus = invoice.amount <= 100000 ? INVOICE_STATUS.APPROVED : INVOICE_STATUS.PENDING_FINANCE_HEAD;
+      nextStatus = payableAmount <= INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN ? INVOICE_STATUS.APPROVED : INVOICE_STATUS.PENDING_FINANCE_HEAD;
     } else {
       nextStatus = INVOICE_STATUS.APPROVED;
     }
@@ -1397,7 +1656,11 @@ class InvoiceService {
     if (!invoice) throw new ApiError(404, 'Invoice not found.');
     if (invoice.deleted_at) throw new ApiError(400, 'Cannot reject a deleted invoice.');
 
-    const currentLevel = invoice.current_approval_level || getCurrentApprovalLevel(invoice.status);
+    const currentLevel = invoice.current_approval_level
+      || getCurrentApprovalLevel(invoice.status)
+      || (String(invoice.status || '').toUpperCase() === INVOICE_STATUS.ON_HOLD
+        ? getRequiredInvoiceApprovalRole(invoice.amount)
+        : null);
 
     if (!currentLevel || !['TEAM_LEAD', 'MANAGER', 'FINANCE_HEAD'].includes(currentLevel)) {
       throw new ApiError(400, 'Only pending invoices can be rejected.');

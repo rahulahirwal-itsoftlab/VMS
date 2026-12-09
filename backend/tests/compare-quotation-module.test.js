@@ -201,7 +201,9 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     cmpFindById: quotationComparisonRepository.findById,
     cmpCreate: quotationComparisonRepository.create,
     cmpUpdate: quotationComparisonRepository.update,
+    cmpUpdateIfStatus: quotationComparisonRepository.updateIfStatus,
     cmpDup: quotationComparisonRepository.findDuplicateQuotationNumber,
+    cmpFindActive: quotationComparisonRepository.findActiveByProductRequestId,
     cmpTx: quotationComparisonRepository.transaction,
     cmpFindUniqueNum: prisma.quotationComparison.findUnique,
     approvalFindByEntity: prisma.approvalLog.findMany,
@@ -212,6 +214,7 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
 
   const cmId = '11111111-1111-4111-8111-111111111111';
   const tlId = '22222222-2222-4222-8222-222222222222';
+  const mgrId = '25252525-2525-4252-8252-252525252525';
   const fhId = '33333333-3333-4333-8333-333333333333';
   const prId = '44444444-4444-4444-8444-444444444444';
   const v1Id = '55555555-5555-4555-8555-555555555555';
@@ -220,6 +223,7 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
   const users = {
     [cmId]: { id: cmId, email: 'cm@vms.test', role: ROLES.CASE_MANAGER, first_name: 'Maya', last_name: 'Case', status: 'ACTIVE', deleted_at: null, must_change_password: false },
     [tlId]: { id: tlId, email: 'tl@vms.test', role: ROLES.TEAM_LEAD, first_name: 'Tariq', last_name: 'Lead', status: 'ACTIVE', deleted_at: null, must_change_password: false },
+    [mgrId]: { id: mgrId, email: 'mgr@vms.test', role: ROLES.MANAGER, first_name: 'Manish', last_name: 'Manager', status: 'ACTIVE', deleted_at: null, must_change_password: false },
     [fhId]: { id: fhId, email: 'fh@vms.test', role: ROLES.FINANCE_HEAD, first_name: 'Farah', last_name: 'Finance', status: 'ACTIVE', deleted_at: null, must_change_password: false },
   };
 
@@ -329,6 +333,29 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
   quotationComparisonRepository.update = async (lookupId, data) => {
     comparisonStore = { ...comparisonStore, ...data, updated_at: new Date() };
     return quotationComparisonRepository.findById(lookupId);
+  };
+  quotationComparisonRepository.updateIfStatus = async (lookupId, allowedStatuses, data) => {
+    if (!comparisonStore || comparisonStore.id !== lookupId || !allowedStatuses.includes(comparisonStore.status)) {
+      return null;
+    }
+    comparisonStore = { ...comparisonStore, ...data, updated_at: new Date() };
+    return quotationComparisonRepository.findById(lookupId);
+  };
+  quotationComparisonRepository.findActiveByProductRequestId = async (lookupPrId, excludeId = null) => {
+    if (
+      comparisonStore &&
+      !comparisonStore.deleted_at &&
+      comparisonStore.product_request_id === lookupPrId &&
+      !['CANCELLED', 'REJECTED'].includes(comparisonStore.status) &&
+      comparisonStore.id !== excludeId
+    ) {
+      return {
+        id: comparisonStore.id,
+        comparison_number: comparisonStore.comparison_number,
+        status: comparisonStore.status,
+      };
+    }
+    return null;
   };
   quotationComparisonRepository.findDuplicateQuotationNumber = async ({ vendorId, quotationNumber, excludeQuotationId }) => {
     const dup = quotationsStore.find(
@@ -455,8 +482,9 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     const cmUser = users[cmId];
     const fhUser = users[fhId];
     const cmToken = generateAuthTokens(cmId, ROLES.CASE_MANAGER).accessToken;
-    const fhToken = generateAuthTokens(fhId, ROLES.FINANCE_HEAD).accessToken;
     const tlToken = generateAuthTokens(tlId, ROLES.TEAM_LEAD).accessToken;
+    const mgrToken = generateAuthTokens(mgrId, ROLES.MANAGER).accessToken;
+    const fhToken = generateAuthTokens(fhId, ROLES.FINANCE_HEAD).accessToken;
 
     // 1. Empty GET list -> 200
     const emptyRes = await invokeApp({
@@ -466,6 +494,19 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     });
     assert.equal(emptyRes.status, 200);
     assert.deepEqual(emptyRes.json.data, []);
+
+    // 1b. Unapproved PR must be rejected (400) before creating comparison
+    const originalPrStatus = prRecord.status;
+    prRecord.status = 'PENDING_MANAGER';
+    const unapprovedRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/quotation-comparisons',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: { productRequestId: prId },
+    });
+    assert.equal(unapprovedRes.status, 400);
+    assert.match(unapprovedRes.json.message, /fully approved/i);
+    prRecord.status = originalPrStatus;
 
     // 2. Create draft comparison from PR -> 201
     const createRes = await invokeApp({
@@ -477,6 +518,35 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     assert.equal(createRes.status, 201);
     const cmpId = createRes.json.data.id;
     assert.equal(createRes.json.data.department, 'Engineering');
+
+    // 2b. Duplicate comparison for the same PR must be rejected (409)
+    const dupCmpRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/quotation-comparisons',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: { productRequestId: prId },
+    });
+    assert.equal(dupCmpRes.status, 409);
+
+    // 2c. Quoted quantity exceeding approved PR quantity rejected (400)
+    await assert.rejects(
+      () =>
+        quotationComparisonService.upsertQuotation(
+          cmpId,
+          {
+            vendorId: v1Id,
+            quotationNumber: 'ALPHA-OVER-QTY',
+            quotationDate: '2026-12-01',
+            validUntil: '2026-12-30',
+            paymentTerms: 'Net 45',
+            deliveryTimeline: '14 Days',
+            items: [{ itemName: 'CNC Controller', quantity: 5, unitPrice: 50000, gstRate: 18 }],
+          },
+          { filename: 'test-quote-a.pdf', originalname: 'alpha-quote.pdf', path: tempPdfA, mimetype: 'application/pdf', size: 1024 },
+          cmUser,
+        ),
+      (err) => err.statusCode === 400 && /exceed remaining approved/i.test(err.message),
+    );
 
     // 3. Add two vendor quotations with PDFs (Alpha = cheaper ₹1,20,000 net; Beta = ₹1,26,000 faster & longer warranty)
     // Missing PDF rejected (400)
@@ -560,7 +630,23 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     assert.equal(afterB.analytics.bestWarrantyQuotationId, '99999999-9999-4999-8999-999999999999');
     assert.equal(afterB.analytics.paymentTermsDifferences.hasDifferences, true);
 
-    // 4. Case Manager manually recommends Beta Precision (NOT the lowest quote!)
+    // 4. Selecting higher-priced vendor without clear (>=15 chars) justification is rejected (400)
+    await assert.rejects(
+      () =>
+        quotationComparisonService.recommendVendor(
+          cmpId,
+          {
+            recommendedVendorId: v2Id,
+            recommendedQuotationId: '99999999-9999-4999-8999-999999999999',
+            selectionReason: 'Better',
+          },
+          [],
+          cmUser,
+        ),
+      (err) => err.statusCode === 400 && /higher than the lowest/i.test(err.message),
+    );
+
+    // Case Manager manually recommends Beta Precision (NOT the lowest quote!) with full justification
     await quotationComparisonService.recommendVendor(
       cmpId,
       {
@@ -583,7 +669,7 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     assert.equal(expiredSubmitRes.status, 400);
     assert.match(expiredSubmitRes.json.message, /expired/i);
 
-    // Update Alpha validity to valid future date -> submit succeeds -> routes to FINANCE_HEAD (>= 100,000)
+    // Update Alpha validity to valid future date -> submit succeeds -> enters Stage 1 (PENDING_TEAM_LEAD)
     await quotationComparisonService.upsertQuotation(
       cmpId,
       {
@@ -609,8 +695,27 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
       body: { remarks: 'Submitting comparison for approval.' },
     });
     assert.equal(submitRes.status, 200);
-    assert.equal(submitRes.json.data.status, 'PENDING_APPROVAL');
-    assert.equal(submitRes.json.data.requiredApprovalRole, ROLES.FINANCE_HEAD);
+    assert.equal(submitRes.json.data.status, 'PENDING_TEAM_LEAD');
+    assert.equal(submitRes.json.data.requiredApprovalRole, ROLES.TEAM_LEAD);
+    assert.equal(submitRes.json.data.currentPendingApproverRole, ROLES.TEAM_LEAD);
+
+    // Duplicate submit rejected cleanly (409)
+    const dupSubmitRes = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/submit`,
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: { remarks: 'Duplicate' },
+    });
+    assert.equal(dupSubmitRes.status, 409);
+
+    // PO generation blocked before final approval -> 409
+    const earlyPoRes = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/generate-po`,
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {},
+    });
+    assert.equal(earlyPoRes.status, 409);
 
     // Protected PDF download check: unauthenticated = 401; Case Manager = 200
     const unauthDocRes = await invokeApp({
@@ -619,7 +724,7 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     });
     assert.equal(unauthDocRes.status, 401);
 
-    // 6. Unauthorized role / Case Manager / Wrong Tier cannot approve -> 403
+    // 6. Unauthorized role / Case Manager / Bypass stage (Manager/FinanceHead at Stage 1) cannot approve -> 403
     const cmApprove = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
@@ -628,19 +733,47 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     });
     assert.equal(cmApprove.status, 403);
 
-    const tlApprove = await invokeApp({
+    const mgrBypassApprove = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
+      headers: { Authorization: `Bearer ${mgrToken}` },
+      body: { remarks: 'Bypass Team Lead' },
+    });
+    assert.equal(mgrBypassApprove.status, 403);
+
+    const fhBypassApprove = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
+      headers: { Authorization: `Bearer ${fhToken}` },
+      body: { remarks: 'Bypass Team Lead & Manager' },
+    });
+    assert.equal(fhBypassApprove.status, 403);
+
+    // 7. Team Lead places On Hold -> then Approves (routes to PENDING_MANAGER)
+    const holdRes = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/hold`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: { holdReason: 'Checking delivery schedule with plant lead.' },
+    });
+    assert.equal(holdRes.status, 200);
+    assert.equal(holdRes.json.data.status, 'ON_HOLD');
+
+    const tlApproveRes = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
       headers: { Authorization: `Bearer ${tlToken}` },
-      body: { remarks: 'Wrong tier approve' },
+      body: { remarks: 'Team Lead approved.' },
     });
-    assert.equal(tlApprove.status, 403);
+    assert.equal(tlApproveRes.status, 200);
+    assert.equal(tlApproveRes.json.data.status, 'PENDING_MANAGER');
+    assert.equal(tlApproveRes.json.data.requiredApprovalRole, ROLES.MANAGER);
 
-    // 7. Return for correction -> Case Manager resubmits -> Finance Head marks Under Review -> Approves
+    // Manager Returns for Correction -> Case Manager Resubmits -> starts at Stage 1 (PENDING_TEAM_LEAD)
     const returnRes = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/return`,
-      headers: { Authorization: `Bearer ${fhToken}` },
+      headers: { Authorization: `Bearer ${mgrToken}` },
       body: { returnReason: 'Please confirm freight inclusion.' },
     });
     assert.equal(returnRes.status, 200);
@@ -653,26 +786,47 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
       body: { remarks: 'Confirmed freight is included in unit price.' },
     });
     assert.equal(resubmitRes.status, 200);
-    assert.equal(resubmitRes.json.data.status, 'PENDING_APPROVAL');
+    assert.equal(resubmitRes.json.data.status, 'PENDING_TEAM_LEAD');
 
-    const reviewRes = await invokeApp({
+    // Full sequential progression: Team Lead -> Manager (Review + Approve) -> Finance Head (Approve -> APPROVED)
+    const tlApprove2 = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: { remarks: 'TL L1 approved.' },
+    });
+    assert.equal(tlApprove2.status, 200);
+    assert.equal(tlApprove2.json.data.status, 'PENDING_MANAGER');
+
+    const mgrReviewRes = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/review`,
-      headers: { Authorization: `Bearer ${fhToken}` },
+      headers: { Authorization: `Bearer ${mgrToken}` },
     });
-    assert.equal(reviewRes.status, 200);
-    assert.equal(reviewRes.json.data.status, 'UNDER_REVIEW');
+    assert.equal(mgrReviewRes.status, 200);
+    assert.equal(mgrReviewRes.json.data.status, 'UNDER_REVIEW');
 
-    const approveRes = await invokeApp({
+    const mgrApproveRes = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
+      headers: { Authorization: `Bearer ${mgrToken}` },
+      body: { remarks: 'Manager L2 approved.' },
+    });
+    assert.equal(mgrApproveRes.status, 200);
+    assert.equal(mgrApproveRes.json.data.status, 'PENDING_FINANCE_HEAD');
+
+    const fhApproveRes = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/approve`,
       headers: { Authorization: `Bearer ${fhToken}` },
       body: { remarks: 'Approved for Beta Precision.' },
     });
-    assert.equal(approveRes.status, 200);
-    assert.equal(approveRes.json.data.status, 'APPROVED');
+    assert.equal(fhApproveRes.status, 200);
+    assert.equal(fhApproveRes.json.data.status, 'APPROVED');
+    assert.equal(fhApproveRes.json.data.approvalTimeline.length, 3);
+    assert.ok(fhApproveRes.json.data.approvalTimeline.every((s) => s.status === 'Approved'));
 
-    // 8. Generate PO -> 201, comparison becomes PO_GENERATED, PO links comparison + quotation + vendor
+    // 8. Generate PO -> 201, comparison becomes PO_GENERATED, PO links comparison + quotation + vendor + product code + terms
     const poRes = await invokeApp({
       method: 'POST',
       url: `/api/v1/quotation-comparisons/${cmpId}/generate-po`,
@@ -682,6 +836,9 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     assert.equal(poRes.status, 201);
     assert.equal(poRes.json.data.purchaseOrder.vendor_id, v2Id);
     assert.equal(poRes.json.data.purchaseOrder.quotation_comparison_id, cmpId);
+    assert.equal(poRes.json.data.purchaseOrder.line_items[0].itemCode, 'CNC-800');
+    assert.match(poRes.json.data.purchaseOrder.delivery_terms, /5 Days/i);
+    assert.match(poRes.json.data.purchaseOrder.delivery_terms, /24 Months Onsite/i);
     assert.equal(poRes.json.data.comparison.status, 'PO_GENERATED');
 
     // 9. Duplicate PO generation blocked -> 409!
@@ -699,13 +856,19 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     assert.ok(auditLogs.some((a) => a.action === 'quotation_uploaded'));
     assert.ok(auditLogs.some((a) => a.action === 'vendor_recommended'));
     assert.ok(auditLogs.some((a) => a.action === 'comparison_submitted'));
+    assert.ok(auditLogs.some((a) => a.action === 'comparison_on_hold'));
     assert.ok(auditLogs.some((a) => a.action === 'comparison_returned'));
     assert.ok(auditLogs.some((a) => a.action === 'comparison_approved'));
     assert.ok(auditLogs.some((a) => a.action === 'po_generated'));
-    assert.ok(notifications.length >= 4);
+    assert.ok(notifications.length >= 6);
 
     // Reject path guard check
-    await quotationComparisonRepository.update(cmpId, { status: 'PENDING_APPROVAL', generated_po_id: null });
+    await quotationComparisonRepository.update(cmpId, {
+      status: 'PENDING_FINANCE_HEAD',
+      required_approval_role: ROLES.FINANCE_HEAD,
+      assigned_approver_id: fhId,
+      generated_po_id: null,
+    });
     const rejectRes = await quotationComparisonService.rejectComparison(cmpId, 'Budget on hold for Q1.', fhUser);
     assert.equal(rejectRes.status, 'REJECTED');
     assert.equal(rejectRes.rejectionReason, 'Budget on hold for Q1.');
@@ -727,7 +890,9 @@ test('End-to-end Compare Quotation lifecycle: PR auto-populate -> Vendors & PDFs
     quotationComparisonRepository.findById = original.cmpFindById;
     quotationComparisonRepository.create = original.cmpCreate;
     quotationComparisonRepository.update = original.cmpUpdate;
+    quotationComparisonRepository.updateIfStatus = original.cmpUpdateIfStatus;
     quotationComparisonRepository.findDuplicateQuotationNumber = original.cmpDup;
+    quotationComparisonRepository.findActiveByProductRequestId = original.cmpFindActive;
     quotationComparisonRepository.transaction = original.cmpTx;
     prisma.quotationComparison.findUnique = original.cmpFindUniqueNum;
     prisma.approvalLog.findMany = original.approvalFindByEntity;

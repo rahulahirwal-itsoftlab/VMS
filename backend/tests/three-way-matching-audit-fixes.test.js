@@ -337,11 +337,33 @@ describe('Three-Way Matching Audit Fixes — P0, P1 & P2 Verification', () => {
       return db.matches[idx];
     });
 
+    const hydratePA = (a) => {
+      if (!a) return null;
+      return {
+        ...a,
+        invoice: db.invoices.find((i) => i.id === a.invoice_id) || null,
+        purchase_order: db.pos.find((p) => p.id === a.purchase_order_id) || null,
+        vendor: [VENDOR_A, VENDOR_B].find((v) => v.id === a.vendor_id) || VENDOR_A,
+        three_way_match: db.matches.find((m) => m.id === a.three_way_match_id) || null,
+        approver: USERS[a.approver_id] || null,
+        approved_by: USERS[a.approved_by_id] || null,
+        rejected_by: USERS[a.rejected_by_id] || null,
+        requested_by: USERS[a.requested_by_id] || null,
+        payment: null,
+        history: db.paymentApprovalHistory.filter((h) => h.payment_approval_id === a.id),
+      };
+    };
     stub(prisma.paymentApproval, 'findFirst', async ({ where = {} }) => db.paymentApprovals.find((a) => matchWhere(a, where)) || null);
+    stub(prisma.paymentApproval, 'findUnique', async ({ where }) => hydratePA(db.paymentApprovals.find((a) => a.id === where.id)));
     stub(prisma.paymentApproval, 'create', async ({ data }) => {
       const a = { id: nextId(), created_at: new Date(), ...data };
       db.paymentApprovals.push(a);
       return a;
+    });
+    stub(prisma.paymentApproval, 'update', async ({ where, data }) => {
+      const idx = db.paymentApprovals.findIndex((a) => a.id === where.id);
+      db.paymentApprovals[idx] = { ...db.paymentApprovals[idx], ...data, updated_at: new Date() };
+      return hydratePA(db.paymentApprovals[idx]);
     });
     stub(prisma.paymentApproval, 'updateMany', async ({ where = {}, data }) => {
       let count = 0;
@@ -358,6 +380,12 @@ describe('Three-Way Matching Audit Fixes — P0, P1 & P2 Verification', () => {
       const h = { id: nextId(), created_at: new Date(), ...data };
       db.paymentApprovalHistory.push(h);
       return h;
+    });
+    stub(prisma.paymentApprovalHistory, 'createMany', async ({ data = [] }) => {
+      for (const row of data) {
+        db.paymentApprovalHistory.push({ id: nextId(), created_at: new Date(), ...row });
+      }
+      return { count: data.length };
     });
     stub(prisma.auditLog, 'create', async ({ data }) => {
       const l = { id: nextId(), created_at: new Date(), ...data };
@@ -488,8 +516,8 @@ describe('Three-Way Matching Audit Fixes — P0, P1 & P2 Verification', () => {
     assert.equal(multiRes.body.data.match.grn_snapshot.grandTotal, 1180);
   });
 
-  it('P0 Workflow & Orphan Guard: startMatching creates NO PaymentApproval; MATCHED approval routes to L1 (PENDING_TEAM_LEAD) without skipping; Reject/Return revokes any pending PaymentApproval even on MISMATCH', async () => {
-    // 1. MATCHED workflow -> startMatching -> Finance Head approves -> moves to PENDING_TEAM_LEAD
+  it('P0 Workflow & Orphan Guard: startMatching creates NO PaymentApproval; MATCHED approval creates amount-based PaymentApproval and routes to PENDING_PAYMENT; Reject/Return revokes any pending PaymentApproval even on MISMATCH', async () => {
+    // 1. MATCHED workflow -> startMatching -> Finance Head verifies -> creates PaymentApproval (TEAM_LEAD for 1180)
     const startRes = await invoke({
       method: 'POST',
       url: '/api/v1/three-way-matching/start',
@@ -508,10 +536,12 @@ describe('Three-Way Matching Audit Fixes — P0, P1 & P2 Verification', () => {
       body: { remarks: 'Verified and matched' },
     });
     assert.equal(approveRes.status, 200);
-    assert.equal(db.invoices[0].status, 'PENDING_TEAM_LEAD');
-    assert.equal(db.auditLogs.at(-1).from_status, 'PENDING_ADMIN_REVIEW');
-    assert.equal(db.auditLogs.at(-1).to_status, 'PENDING_TEAM_LEAD');
-    assert.equal(db.paymentApprovals.length, 0);
+    assert.equal(db.invoices[0].status, 'PENDING_PAYMENT');
+    assert.equal(db.paymentApprovals.length, 1);
+    assert.equal(db.paymentApprovals[0].required_role, ROLES.TEAM_LEAD);
+    assert.equal(db.paymentApprovals[0].status, 'PENDING');
+    assert.ok(db.auditLogs.some((a) => a.action === 'finance_head_match_approved' && a.from_status === 'PENDING_ADMIN_REVIEW' && a.to_status === 'PENDING_PAYMENT'));
+    assert.ok(db.auditLogs.some((a) => a.action === 'payment_approval_assigned' && a.to_status === 'PENDING'));
 
     // 2. MISMATCH report can be rejected & safely cancels any pre-existing pending PaymentApproval
     resetDb();

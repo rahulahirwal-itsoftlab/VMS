@@ -58,6 +58,10 @@ class LookupController {
           { vendor_code: { contains: search, mode: 'insensitive' } },
           { tax_id: { contains: search, mode: 'insensitive' } },
           { gst_number: { contains: search, mode: 'insensitive' } },
+          { contact_person: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+          { account_holder: { contains: search, mode: 'insensitive' } },
+          { pan_number: { contains: search, mode: 'insensitive' } },
         ],
       }),
     };
@@ -90,10 +94,10 @@ class LookupController {
         account_holder: true,
         bank_account_no: true,
         ifsc_code: true,
-        bank_branch: true,
+        status: true, approval_status: true, is_active: true, bank_branch: true,
       },
       orderBy: { name: 'asc' },
-      take: 50, // Cap lookup list
+      take: 100, // Cap lookup list
     });
 
     const formatted = vendors.map(v => {
@@ -104,7 +108,7 @@ class LookupController {
         name: `${v.vendor_code} - ${v.name}${gstVal ? ` | GST: ${gstVal}` : ''}${v.category ? ` | ${v.category}` : ''}`,
         vendorCode: v.vendor_code,
         vendorName: v.name,
-        companyName: v.name,
+        companyName: v.name, status: 'active', rawStatus: v.status, approvalStatus: v.approval_status, isActive: v.is_active,
         gst: gstVal,
         gstNumber: gstVal,
         vendorGst: gstVal,

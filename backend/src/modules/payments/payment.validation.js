@@ -25,6 +25,7 @@ export const createPaymentSchema = z.object({
     ]).optional().default('MANUAL'),
     providerTransactionId: z.string().trim().optional(),
     referenceNo: z.string().trim().optional(),
+    referenceNumber: z.string().trim().optional(),
     gatewayReference: z.string().trim().optional(),
     remarks: z.string().trim().optional(),
     dueDate: z.coerce.date().optional(),
@@ -36,8 +37,26 @@ export const paymentApproveSchema = z.object({
   params: uuidParamSchema,
   body: z.object({
     remarks: z.string().min(1, 'Remarks are required to approve this payment request.').max(1000).trim(),
-    referenceNo: z.string().min(1, 'Transaction Reference Number / UTR is required.').trim(),
+    referenceNo: z.string().trim().optional(),
+    referenceNumber: z.string().trim().optional(),
   }),
+});
+
+const emptyToUndefined = (val) => (val === '' || val === null ? undefined : val);
+
+export const paymentExecuteSchema = z.object({
+  params: uuidParamSchema,
+  body: z.object({
+    remarks: z.string().max(1000).trim().optional(),
+    referenceNo: z.string().trim().optional(),
+    referenceNumber: z.string().trim().optional(),
+    amount: z.preprocess(emptyToUndefined, z.coerce.number().positive('Recorded payment amount must be greater than 0').optional()),
+    paymentDate: z.preprocess(emptyToUndefined, z.coerce.date().optional()),
+    outcome: z.preprocess(emptyToUndefined, z.enum(['SUCCESS', 'FAILED']).optional().default('SUCCESS')),
+    confirmed: z.preprocess(emptyToUndefined, z.union([z.boolean(), z.enum(['true', 'false'])]).optional()),
+    proofReference: z.string().trim().max(500).optional(),
+    proofUrl: z.string().trim().max(500).optional(),
+  }).optional().default({}),
 });
 
 export const updatePaymentSchema = z.object({
@@ -70,6 +89,7 @@ export const paymentActionSchema = z.object({
   body: z.object({
     remarks: z.string().trim().optional(),
     referenceNo: z.string().trim().optional(),
+    referenceNumber: z.string().trim().optional(),
   }).optional().default({}),
 });
 

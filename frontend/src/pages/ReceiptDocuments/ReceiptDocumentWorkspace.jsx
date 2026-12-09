@@ -1,21 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
   Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Download,
   Edit3,
   Eye,
   FileText,
   History,
+  MapPin,
   Package,
   Paperclip,
+  PauseCircle,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -43,6 +48,7 @@ import {
   getReceiptApprovalConfig,
   getReceiptDocumentById,
   getReceiptInvoiceComparison,
+  holdReceiptDocument,
   rejectReceiptDocument,
   retryReceiptInventoryPosting,
   returnReceiptDocument,
@@ -87,6 +93,52 @@ const toQty = (v) => {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) / 1000 : 0;
 };
 
+const formatWarehouseLocation = (wh) => {
+  if (!wh) return "";
+  if (wh.location) return wh.location;
+  const cityState = [wh.city, wh.state].filter(Boolean).join(", ");
+  return cityState || wh.address || "";
+};
+
+const extractActiveWarehouses = (whRes) => {
+  const rawList = Array.isArray(whRes?.warehouses)
+    ? whRes.warehouses
+    : Array.isArray(whRes?.data?.warehouses)
+      ? whRes.data.warehouses
+      : Array.isArray(whRes?.data)
+        ? whRes.data
+        : Array.isArray(whRes)
+          ? whRes
+          : [];
+
+  return rawList
+    .filter((w) => w && w.id && String(w.status || "").toUpperCase() === "ACTIVE")
+    .map((w) => ({
+      ...w,
+      location: formatWarehouseLocation(w),
+    }))
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+};
+
+const resolveReceiptApprovalRole = (receipt) => {
+  if (!receipt) return "";
+  const explicit = normalizeRoleKey(receipt.required_approval_role);
+  if (["TEAM_LEAD", "MANAGER", "FINANCE_HEAD"].includes(explicit)) {
+    return explicit;
+  }
+  const currency = String(
+    receipt.currency || receipt.purchase_order?.currency || "INR",
+  ).toUpperCase();
+  if (currency !== "INR") return "FINANCE_HEAD";
+  const amount =
+    Number(receipt.total_amount || 0) > 0
+      ? Number(receipt.total_amount)
+      : Number(receipt.purchase_order?.amount || 0);
+  if (amount <= 10000) return "TEAM_LEAD";
+  if (amount < 100000) return "MANAGER";
+  return "FINANCE_HEAD";
+};
+
 export default function ReceiptDocumentWorkspace() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -94,7 +146,7 @@ export default function ReceiptDocumentWorkspace() {
   const location = useLocation();
   const { user } = useAuth();
 
-  const isCreate = !id || id === "new";
+  const isCreate = !id || id === "new" || id === "create";
   const isEditQuery = searchParams.get("mode") === "edit";
   const isWarehouseRoute = location.pathname.startsWith("/warehouse");
   const baseRoute = isWarehouseRoute ? "/warehouse/receipt-documents" : "/receipt-documents";
@@ -105,9 +157,15 @@ export default function ReceiptDocumentWorkspace() {
   const canVerifyPermission = hasPermission(user, PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS);
 
   const [loading, setLoading] = useState(true);
+  const [notFoundError, setNotFoundError] = useState("");
   const [saving, setSaving] = useState(false);
   const [eligiblePOs, setEligiblePOs] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [warehousesLoading, setWarehousesLoading] = useState(false);
+  const [warehousesError, setWarehousesError] = useState("");
+  const [warehouseDropdownOpen, setWarehouseDropdownOpen] = useState(false);
+  const [warehouseSearch, setWarehouseSearch] = useState("");
+  const warehouseDropdownRef = useRef(null);
   const [approvalConfig, setApprovalConfig] = useState(null);
   const [poContext, setPoContext] = useState(null);
   const [receipt, setReceipt] = useState(null);
@@ -159,25 +217,81 @@ export default function ReceiptDocumentWorkspace() {
       (currentReceiptStatus === "DRAFT" ||
         currentReceiptStatus === "RETURNED_FOR_CORRECTION"));
 
+  const fetchActiveWarehouses = useCallback(async () => {
+    setWarehousesLoading(true);
+    setWarehousesError("");
+    try {
+      const whRes = await getWarehouses({ status: "ACTIVE", limit: 200 });
+      const activeList = extractActiveWarehouses(whRes);
+      setWarehouses(activeList);
+      return activeList;
+    } catch (error) {
+      const message =
+        error?.response?.data?.message ||
+        error?.message ||
+        "Failed to load active warehouses.";
+      setWarehousesError(message);
+      setWarehouses([]);
+      return [];
+    } finally {
+      setWarehousesLoading(false);
+    }
+  }, []);
+
   const loadMasterLists = useCallback(async () => {
     try {
-      const [pos, whRes, cfg] = await Promise.all([
+      const [pos, , cfg] = await Promise.all([
         getEligiblePurchaseOrders().catch(() => []),
-        getWarehouses({ status: "ACTIVE" }).catch(() => ({ data: [] })),
+        canManage || isWarehouseSession ? fetchActiveWarehouses() : Promise.resolve([]),
         getReceiptApprovalConfig().catch(() => null),
       ]);
       setEligiblePOs(Array.isArray(pos) ? pos : []);
-      const whList = Array.isArray(whRes?.data)
-        ? whRes.data
-        : Array.isArray(whRes)
-          ? whRes
-          : [];
-      setWarehouses(whList);
       setApprovalConfig(cfg);
     } catch {
       // Non-fatal
     }
-  }, []);
+  }, [canManage, fetchActiveWarehouses, isWarehouseSession]);
+
+  useEffect(() => {
+    if (!warehouseDropdownOpen) return undefined;
+    const handleOutside = (event) => {
+      if (
+        warehouseDropdownRef.current &&
+        !warehouseDropdownRef.current.contains(event.target)
+      ) {
+        setWarehouseDropdownOpen(false);
+      }
+    };
+    const handleEsc = (event) => {
+      if (event.key === "Escape") {
+        setWarehouseDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [warehouseDropdownOpen]);
+
+  const selectedWarehouse = useMemo(() => {
+    if (!form.warehouseId) return receipt?.warehouse || null;
+    return (
+      warehouses.find((w) => w.id === form.warehouseId) ||
+      (receipt?.warehouse?.id === form.warehouseId ? receipt.warehouse : null)
+    );
+  }, [form.warehouseId, warehouses, receipt]);
+
+  const filteredWarehouses = useMemo(() => {
+    const q = warehouseSearch.trim().toLowerCase();
+    if (!q) return warehouses;
+    return warehouses.filter((w) =>
+      [w.name, w.code, w.city, w.state, w.address, w.location]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q)),
+    );
+  }, [warehouses, warehouseSearch]);
 
   const populateFromPoContext = useCallback(
     async (poId, existingReceiptItems = null, excludeId = null) => {
@@ -253,9 +367,13 @@ export default function ReceiptDocumentWorkspace() {
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
+    setNotFoundError("");
     try {
       await loadMasterLists();
       if (isCreate) {
+        if (!canManage) {
+          return;
+        }
         const prePoId = searchParams.get("poId");
         const defaultName = user
           ? `${user.first_name || ""} ${user.last_name || ""}`.trim() || user.email
@@ -292,11 +410,15 @@ export default function ReceiptDocumentWorkspace() {
         await populateFromPoContext(data.purchase_order_id, data.items, data.id);
       }
     } catch (error) {
-      toast.error(error?.response?.data?.message || "Failed to load Receipt Document.");
+      const msg = error?.response?.data?.message || "Failed to load Receipt Document.";
+      if (!isCreate && error?.response?.status === 404) {
+        setNotFoundError(msg);
+      }
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [id, isCreate, loadMasterLists, populateFromPoContext, searchParams, user]);
+  }, [canManage, id, isCreate, loadMasterLists, populateFromPoContext, searchParams, user]);
 
   useEffect(() => {
     loadWorkspace();
@@ -388,8 +510,12 @@ export default function ReceiptDocumentWorkspace() {
       toast.error("Please select an approved Purchase Order.");
       return;
     }
-    if (submitAfterSave && !form.warehouseId) {
-      toast.error("Please select a Receiving Warehouse before submitting.");
+    if (!form.warehouseId) {
+      toast.error(
+        submitAfterSave
+          ? "Please select a Receiving Warehouse before submitting."
+          : "Please select a Receiving Warehouse before creating or saving the Receipt Document.",
+      );
       return;
     }
 
@@ -498,16 +624,27 @@ export default function ReceiptDocumentWorkspace() {
     }
   };
 
+  const requiredApprovalRole = resolveReceiptApprovalRole(receipt);
+  const receiptStatusUpper = String(receipt?.status || "").toUpperCase();
+  const isVerifiableStatus = [
+    "SUBMITTED",
+    "PENDING_VERIFICATION",
+    "UNDER_REVIEW",
+    "ON_HOLD",
+    "HOLD",
+  ].includes(receiptStatusUpper);
+
   const canCurrentUserVerify = Boolean(
     receipt &&
       canVerifyPermission &&
       !isWarehouseSession &&
-      ["SUBMITTED", "PENDING_VERIFICATION", "UNDER_REVIEW"].includes(
-        String(receipt.status || "").toUpperCase(),
-      ) &&
+      isVerifiableStatus &&
       (roleKey === "SUPER_ADMIN" ||
-        ((!receipt.required_approval_role || receipt.required_approval_role === roleKey) &&
-          !(user?.id && (receipt.created_by_id === user.id || receipt.submitted_by_id === user.id)))),
+        ((!requiredApprovalRole || requiredApprovalRole === roleKey) &&
+          !(
+            user?.id &&
+            (receipt.created_by_id === user.id || receipt.submitted_by_id === user.id)
+          ))),
   );
 
   const openApproveModal = () => {
@@ -573,6 +710,12 @@ export default function ReceiptDocumentWorkspace() {
           remarks: reasonModal.remarks || undefined,
         });
         toast.success("Receipt Document rejected.");
+      } else if (reasonModal.mode === "hold") {
+        await holdReceiptDocument(receipt.id, {
+          reason: reasonModal.reason.trim(),
+          remarks: reasonModal.remarks || undefined,
+        });
+        toast.success("Receipt Document placed on hold.");
       } else if (reasonModal.mode === "return") {
         await returnReceiptDocument(receipt.id, {
           reason: reasonModal.reason.trim(),
@@ -607,10 +750,34 @@ export default function ReceiptDocumentWorkspace() {
     }
   };
 
+  if (isCreate && !canManage) {
+    return <Navigate to="/403" replace />;
+  }
+
   if (loading) {
     return (
       <div className="flex h-80 items-center justify-center">
         <LoadingSpinner label="Loading Receipt Document workspace..." />
+      </div>
+    );
+  }
+
+  if (!isCreate && notFoundError) {
+    return (
+      <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-xs space-y-4">
+        <AlertTriangle className="mx-auto h-10 w-10 text-amber-500" />
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+          Receipt Document Not Found
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400">{notFoundError}</p>
+        <button
+          type="button"
+          onClick={() => navigate(baseRoute)}
+          className="inline-flex items-center gap-2 rounded-xl bg-[#0090B8] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Receipt Documents
+        </button>
       </div>
     );
   }
@@ -724,6 +891,15 @@ export default function ReceiptDocumentWorkspace() {
                 </>
               )}
 
+              {!canCurrentUserVerify && isVerifiableStatus && requiredApprovalRole && (
+                <span
+                  data-testid="receipt-awaiting-role-badge"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                >
+                  Awaiting verification by {requiredApprovalRole.replaceAll("_", " ")}
+                </span>
+              )}
+
               {canCurrentUserVerify && (
                 <>
                   {(receiptStatus === "SUBMITTED" || receiptStatus === "PENDING_VERIFICATION") && (
@@ -749,22 +925,37 @@ export default function ReceiptDocumentWorkspace() {
                   )}
                   <button
                     type="button"
+                    data-testid="receipt-approve-btn"
                     onClick={openApproveModal}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                   >
-                    <ShieldCheck className="h-4 w-4" /> Verify & Approve
+                    <ShieldCheck className="h-4 w-4" /> Approve
                   </button>
+                  {receiptStatus !== "ON_HOLD" && receiptStatus !== "HOLD" && (
+                    <button
+                      type="button"
+                      data-testid="receipt-hold-btn"
+                      onClick={() =>
+                        setReasonModal({ open: true, mode: "hold", reason: "", remarks: "" })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 cursor-pointer"
+                    >
+                      <PauseCircle className="h-4 w-4" /> Hold
+                    </button>
+                  )}
                   <button
                     type="button"
+                    data-testid="receipt-return-btn"
                     onClick={() =>
                       setReasonModal({ open: true, mode: "return", reason: "", remarks: "" })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer"
                   >
                     <RotateCcw className="h-4 w-4" /> Return
                   </button>
                   <button
                     type="button"
+                    data-testid="receipt-reject-btn"
                     onClick={() =>
                       setReasonModal({ open: true, mode: "reject", reason: "", remarks: "" })
                     }
@@ -1013,23 +1204,169 @@ export default function ReceiptDocumentWorkspace() {
             />
           </div>
 
-          <div>
+          <div ref={warehouseDropdownRef} className="relative">
             <label className="mb-1 block font-semibold text-slate-600 dark:text-slate-300">
               Receiving Warehouse *
             </label>
-            <select
+            <button
+              type="button"
+              data-testid="receiving-warehouse-trigger"
+              aria-haspopup="listbox"
+              aria-expanded={warehouseDropdownOpen}
               disabled={!isEditMode}
-              value={form.warehouseId}
-              onChange={(e) => setForm((p) => ({ ...p, warehouseId: e.target.value }))}
-              className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-slate-800 dark:text-slate-100 disabled:opacity-70"
+              onClick={() => {
+                if (!isEditMode) return;
+                setWarehouseDropdownOpen((prev) => !prev);
+              }}
+              className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-left text-slate-800 dark:text-slate-100 disabled:cursor-not-allowed disabled:opacity-70 focus:border-[#0090B8] focus:outline-none"
             >
-              <option value="">-- Select Warehouse --</option>
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name} ({w.code})
-                </option>
-              ))}
-            </select>
+              <span
+                className={`truncate ${
+                  selectedWarehouse
+                    ? "font-medium text-slate-800 dark:text-slate-100"
+                    : "text-slate-400 dark:text-slate-500"
+                }`}
+              >
+                {warehousesLoading && !selectedWarehouse
+                  ? "Loading active warehouses..."
+                  : selectedWarehouse
+                    ? `${selectedWarehouse.name}${selectedWarehouse.code ? ` (${selectedWarehouse.code})` : ""}`
+                    : "-- Select Warehouse --"}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                  warehouseDropdownOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {selectedWarehouse && (
+              <p
+                data-testid="receiving-warehouse-selected-meta"
+                className="mt-1 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 truncate"
+              >
+                <MapPin className="h-3 w-3 shrink-0 text-[#0090B8]" />
+                <span className="truncate">
+                  {formatWarehouseLocation(selectedWarehouse) || "Active Receiving Location"}
+                </span>
+              </p>
+            )}
+
+            {warehousesError && (
+              <div
+                data-testid="receiving-warehouse-error"
+                className="mt-1 flex items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-300"
+              >
+                <span className="truncate">{warehousesError}</span>
+                {isEditMode && (
+                  <button
+                    type="button"
+                    onClick={fetchActiveWarehouses}
+                    className="shrink-0 font-semibold underline hover:no-underline cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
+            {warehouseDropdownOpen && isEditMode && (
+              <div
+                data-testid="receiving-warehouse-menu"
+                role="listbox"
+                aria-label="Receiving Warehouse Options"
+                className="absolute left-0 right-0 z-50 mt-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <div className="relative mb-2">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    data-testid="receiving-warehouse-search"
+                    autoFocus
+                    value={warehouseSearch}
+                    onChange={(e) => setWarehouseSearch(e.target.value)}
+                    placeholder="Search warehouse name or location..."
+                    className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-xs text-slate-800 focus:border-[#0090B8] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                  {warehouseSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setWarehouseSearch("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-56 overflow-y-auto space-y-0.5">
+                  {warehousesLoading ? (
+                    <div className="px-2.5 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Loading active warehouses...
+                    </div>
+                  ) : warehousesError ? (
+                    <div className="px-2.5 py-3 text-center text-xs text-rose-600 dark:text-rose-400">
+                      {warehousesError}
+                    </div>
+                  ) : warehouses.length === 0 ? (
+                    <div className="px-2.5 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No active warehouses available
+                    </div>
+                  ) : filteredWarehouses.length === 0 ? (
+                    <div className="px-2.5 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No matching warehouses found for "{warehouseSearch}".
+                    </div>
+                  ) : (
+                    filteredWarehouses.map((w) => {
+                      const isSelected = w.id === form.warehouseId;
+                      const loc = formatWarehouseLocation(w);
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          data-testid={`warehouse-option-${w.code || w.id}`}
+                          onClick={() => {
+                            setForm((p) => ({ ...p, warehouseId: w.id }));
+                            setWarehouseDropdownOpen(false);
+                            setWarehouseSearch("");
+                          }}
+                          className={`flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition cursor-pointer ${
+                            isSelected
+                              ? "bg-sky-50 text-[#0090B8] dark:bg-sky-950/40 dark:text-[#00E5FF]"
+                              : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 font-semibold truncate">
+                              <span className="truncate">{w.name}</span>
+                              {w.code && (
+                                <span className="shrink-0 text-[10px] font-mono text-slate-400">
+                                  ({w.code})
+                                </span>
+                              )}
+                            </div>
+                            {loc && (
+                              <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                <MapPin className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{loc}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              ACTIVE
+                            </span>
+                            {isSelected && <Check className="h-3.5 w-3.5 text-[#0090B8]" />}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -1712,9 +2049,11 @@ export default function ReceiptDocumentWorkspace() {
               <h3 className="text-sm font-bold text-slate-900 dark:text-white capitalize">
                 {reasonModal.mode === "return"
                   ? "Return Receipt for Correction"
-                  : reasonModal.mode === "reject"
-                    ? "Reject Receipt Document"
-                    : "Cancel Receipt Document"}
+                  : reasonModal.mode === "hold"
+                    ? "Place Receipt Document On Hold"
+                    : reasonModal.mode === "reject"
+                      ? "Reject Receipt Document"
+                      : "Cancel Receipt Document"}
               </h3>
               <button
                 type="button"

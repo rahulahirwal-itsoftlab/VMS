@@ -25,6 +25,7 @@ const mapPayment = (payment) => {
     paymentNumber: payment.payment_number || payment.paymentNumber || "N/A",
     invoiceId: payment.invoice_id || payment.invoiceId || null,
     invoiceNumber: payment.invoice?.invoice_number || payment.invoiceNumber || "N/A",
+    grnNumber: payment.grnNumber || payment.three_way_match?.grn_snapshot?.grnNumber || payment.three_way_match?.grn?.grn_number || "N/A",
     vendor: payment.vendor?.name || payment.vendorName || "N/A",
     vendorCode: payment.vendor?.vendor_code || payment.vendorCode || "N/A",
     vendorId: payment.vendor_id || payment.vendorId,
@@ -33,6 +34,9 @@ const mapPayment = (payment) => {
     amount,
     currency,
     status: payment.status || payment.currentStatus || "PENDING",
+    approvalStatus: payment.approvalStatus || payment.approval_status || "PENDING",
+    invoicePaymentStatus: payment.invoicePaymentStatus || payment.payment_status || payment.invoice?.payment_status || "UNPAID",
+    supportingProof: payment.supportingProof || payment.payment_gateway_response?.supportingProof || null,
     requiredApprovalRole: payment.required_approval_role || payment.requiredApprovalRole || "-",
     approvalBand: payment.approval_band || payment.approvalBand || "-",
     priority: payment.priority || "Normal",
@@ -110,6 +114,11 @@ export const getCompletedPayments = async (params = {}) => {
   return (res.data.payments || []).map(mapPayment);
 };
 
+export const getPaymentPipeline = async () => {
+  const res = await api.get("/v1/payments/pipeline");
+  return res.data.data || [];
+};
+
 export const getPaymentStats = async () => {
   const res = await api.get("/v1/payments/stats");
   return res.data.data;
@@ -157,6 +166,42 @@ export const getPaymentHistory = async (id) => {
 
 export const approvePayment = async (id, remarks = "", referenceNo = "") => {
   const res = await api.patch(`/v1/payments/${id}/approve`, { remarks, referenceNo });
+  return res.data;
+};
+
+export const executePayment = async (id, optionsOrRemarks = "", referenceNoArg = "") => {
+  const opts =
+    optionsOrRemarks && typeof optionsOrRemarks === "object"
+      ? optionsOrRemarks
+      : { remarks: optionsOrRemarks, referenceNo: referenceNoArg };
+
+  if (opts.proofFile instanceof File) {
+    const formData = new FormData();
+    formData.append("proof", opts.proofFile);
+    if (opts.remarks !== undefined && opts.remarks !== null) formData.append("remarks", String(opts.remarks));
+    if (opts.referenceNo !== undefined && opts.referenceNo !== null) formData.append("referenceNo", String(opts.referenceNo));
+    if (opts.amount !== undefined && opts.amount !== null && opts.amount !== "") formData.append("amount", String(opts.amount));
+    if (opts.paymentDate) formData.append("paymentDate", String(opts.paymentDate));
+    if (opts.outcome) formData.append("outcome", String(opts.outcome));
+    if (opts.confirmed !== undefined) formData.append("confirmed", String(Boolean(opts.confirmed)));
+    if (opts.proofReference) formData.append("proofReference", String(opts.proofReference));
+
+    const res = await api.post(`/v1/payments/${id}/execute`, formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data;
+  }
+
+  const res = await api.post(`/v1/payments/${id}/execute`, {
+    remarks: opts.remarks || "",
+    referenceNo: opts.referenceNo || "",
+    ...(opts.amount !== undefined && opts.amount !== null && opts.amount !== "" && { amount: opts.amount }),
+    ...(opts.paymentDate && { paymentDate: opts.paymentDate }),
+    ...(opts.outcome && { outcome: opts.outcome }),
+    ...(opts.confirmed !== undefined && { confirmed: Boolean(opts.confirmed) }),
+    ...(opts.proofReference && { proofReference: opts.proofReference }),
+    ...(opts.proofUrl && { proofUrl: opts.proofUrl }),
+  });
   return res.data;
 };
 

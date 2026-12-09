@@ -9,6 +9,7 @@ import {
   updateReceiptDocumentSchema,
   uploadAttachmentBodySchema,
   verifyApproveReceiptSchema,
+  verifyHoldReceiptSchema,
   verifyRejectReceiptSchema,
   verifyReturnReceiptSchema,
 } from './receiptDocument.validation.js';
@@ -145,6 +146,12 @@ class ReceiptDocumentController {
     const data = validateBody(verifyRejectReceiptSchema, req.body || {});
     const rejected = await receiptDocumentService.rejectReceipt(req.params.id, data, req.user, req);
     return sendSuccess(res, 200, rejected, 'Receipt Document rejected.');
+  });
+
+  hold = asyncHandler(async (req, res) => {
+    const data = validateBody(verifyHoldReceiptSchema, req.body || {});
+    const held = await receiptDocumentService.holdReceipt(req.params.id, data, req.user, req);
+    return sendSuccess(res, 200, held, 'Receipt Document placed on hold.');
   });
 
   returnForCorrection = asyncHandler(async (req, res) => {

@@ -8,9 +8,10 @@ class PaymentProviderRegistry {
   }
 
   get(name) {
-    const provider = this.providers.get(name.toUpperCase());
+    const provider = name ? this.providers.get(String(name).toUpperCase()) : this.providers.get('MANUAL');
     if (!provider) {
-      return this.providers.get('MANUAL');
+      if (!name) return this.providers.get('MANUAL');
+      throw new Error(`Payment provider "${name}" is not configured for live transaction verification.`);
     }
     return provider;
   }
@@ -46,14 +47,19 @@ const mockProcessPayment = async (amount, currency, paymentNumber) => {
   }
 };
 
-// Register Manual
+// Register Manual (records manual disbursement details without pretending external UPI/bank confirmation)
 providerRegistry.register('MANUAL', {
   process: async (amount, currency, paymentNumber) => ({
     status: 'SUCCESS',
-    transactionId: `MANUAL-${Date.now()}`,
-    gatewayReference: `REF-MANUAL-${Date.now()}`,
-    response: { code: 'MANUAL_RECORDED', message: 'Manual bank transfer recorded' },
-    message: 'Manual payment recorded.'
+    gatewayStatus: 'MANUAL_RECORDED',
+    transactionId: null,
+    gatewayReference: `MANUAL-SETTLE-${paymentNumber || Date.now()}`,
+    response: {
+      code: 'MANUAL_RECORDED',
+      externallyVerified: false,
+      message: 'Manual settlement recorded (external bank/UPI transaction was not automatically verified by a live gateway).',
+    },
+    message: 'Manual settlement recorded (external bank/UPI transaction not automatically verified).',
   })
 });
 

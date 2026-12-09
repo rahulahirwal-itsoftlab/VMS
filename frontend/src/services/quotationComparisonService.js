@@ -3,8 +3,12 @@ import api from "../api/axios";
 export const COMPARISON_STATUS_OPTIONS = [
   { value: "", label: "All Status" },
   { value: "DRAFT", label: "Draft" },
-  { value: "PENDING_APPROVAL", label: "Pending Approval" },
+  { value: "PENDING_TEAM_LEAD", label: "Pending Team Lead" },
+  { value: "PENDING_MANAGER", label: "Pending Manager" },
+  { value: "PENDING_FINANCE_HEAD", label: "Pending Finance Head" },
+  { value: "PENDING_APPROVAL", label: "All Pending Approval" },
   { value: "UNDER_REVIEW", label: "Under Review" },
+  { value: "ON_HOLD", label: "On Hold" },
   { value: "RETURNED_FOR_CORRECTION", label: "Returned for Correction" },
   { value: "APPROVED", label: "Approved" },
   { value: "REJECTED", label: "Rejected" },
@@ -17,6 +21,11 @@ export const QUOTATION_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 export const getQuotationApprovalConfig = async () => {
   const res = await api.get("/v1/quotation-comparisons/approval-config");
   return res.data?.data || null;
+};
+
+export const getNextQuotationNumber = async () => {
+  const res = await api.get("/v1/quotation-comparisons/next-quotation-number");
+  return res.data?.data?.quotationNumber || "";
 };
 
 export const getQuotationComparisons = async (params = {}) => {
@@ -141,6 +150,11 @@ export const approveQuotationComparison = async (comparisonId, remarks = "") => 
 
 export const rejectQuotationComparison = async (comparisonId, rejectionReason) => {
   const res = await api.post(`/v1/quotation-comparisons/${comparisonId}/reject`, { rejectionReason });
+  return res.data?.data;
+};
+
+export const holdQuotationComparison = async (comparisonId, holdReason) => {
+  const res = await api.post(`/v1/quotation-comparisons/${comparisonId}/hold`, { holdReason });
   return res.data?.data;
 };
 

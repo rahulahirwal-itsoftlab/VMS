@@ -15,6 +15,28 @@ export const ensureQuotationComparisonSchema = async () => {
   `);
 
   await prisma.$executeRawUnsafe(`
+    CREATE SEQUENCE IF NOT EXISTS vendor_quotation_number_seq START WITH 1 INCREMENT BY 1;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    DO $$
+    DECLARE
+      max_qtn_seq bigint;
+      curr_qtn_seq bigint;
+    BEGIN
+      SELECT COALESCE(MAX((regexp_match(quotation_number, '^QTN-[0-9]{4}-([0-9]+)$'))[1]::bigint), 0)
+      INTO max_qtn_seq
+      FROM vendor_quotations
+      WHERE quotation_number ~ '^QTN-[0-9]{4}-[0-9]+$';
+
+      SELECT last_value INTO curr_qtn_seq FROM vendor_quotation_number_seq;
+      IF max_qtn_seq > curr_qtn_seq THEN
+        PERFORM setval('vendor_quotation_number_seq', max_qtn_seq, true);
+      END IF;
+    END $$;
+  `);
+
+  await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "quotation_comparisons" (
       "id" TEXT NOT NULL,
       "comparison_number" TEXT NOT NULL,
@@ -194,8 +216,13 @@ export const comparisonInclude = {
       contact_person: true,
       gst_number: true,
       tax_id: true,
+      pan_number: true,
+      category: true,
+      tax_type: true,
       state: true,
       address: true,
+      billing_address: true,
+      delivery_address: true,
       address_line1: true,
       address_line2: true,
       city: true,
@@ -203,6 +230,11 @@ export const comparisonInclude = {
       zip_code: true,
       country: true,
       payment_terms: true,
+      bank_name: true,
+      account_holder: true,
+      bank_account_no: true,
+      ifsc_code: true,
+      bank_branch: true,
     },
   },
   created_by: userSelect,
@@ -224,8 +256,13 @@ export const comparisonInclude = {
           contact_person: true,
           gst_number: true,
           tax_id: true,
+          pan_number: true,
+          category: true,
+          tax_type: true,
           state: true,
           address: true,
+          billing_address: true,
+          delivery_address: true,
           address_line1: true,
           address_line2: true,
           city: true,
@@ -233,6 +270,11 @@ export const comparisonInclude = {
           zip_code: true,
           country: true,
           payment_terms: true,
+          bank_name: true,
+          account_holder: true,
+          bank_account_no: true,
+          ifsc_code: true,
+          bank_branch: true,
           status: true,
           approval_status: true,
           is_active: true,
@@ -278,13 +320,19 @@ class QuotationComparisonRepository {
 
   async getSummary(baseWhere = { deleted_at: null }) {
     await ensureQuotationComparisonSchema();
-    const [total, draft, pendingApproval, approved, rejected, deptRows] = await Promise.all([
+    const [total, draft, pendingApproval, onHold, returnedForCorrection, approved, rejected, deptRows] = await Promise.all([
       prisma.quotationComparison.count({ where: baseWhere }),
       prisma.quotationComparison.count({
         where: { ...baseWhere, status: COMPARISON_STATUS.DRAFT },
       }),
       prisma.quotationComparison.count({
         where: { ...baseWhere, status: { in: PENDING_COMPARISON_STATUSES } },
+      }),
+      prisma.quotationComparison.count({
+        where: { ...baseWhere, status: COMPARISON_STATUS.ON_HOLD },
+      }),
+      prisma.quotationComparison.count({
+        where: { ...baseWhere, status: COMPARISON_STATUS.RETURNED_FOR_CORRECTION },
       }),
       prisma.quotationComparison.count({
         where: { ...baseWhere, status: { in: APPROVED_COMPARISON_STATUSES } },
@@ -304,6 +352,8 @@ class QuotationComparisonRepository {
       total,
       draft,
       pendingApproval,
+      onHold,
+      returnedForCorrection,
       approved,
       rejected,
       departments: deptRows.map((row) => row.department).filter(Boolean),
@@ -335,6 +385,22 @@ class QuotationComparisonRepository {
     });
   }
 
+  async updateIfStatus(id, allowedStatuses, data) {
+    await ensureQuotationComparisonSchema();
+    const result = await prisma.quotationComparison.updateMany({
+      where: {
+        id,
+        deleted_at: null,
+        status: { in: allowedStatuses },
+      },
+      data,
+    });
+    if (!result || result.count === 0) {
+      return null;
+    }
+    return this.findById(id);
+  }
+
   async findQuotationById(quotationId) {
     await ensureQuotationComparisonSchema();
     return prisma.vendorQuotation.findUnique({
@@ -344,6 +410,26 @@ class QuotationComparisonRepository {
         items: { orderBy: { line_number: 'asc' } },
         comparison: {
           include: { product_request: true },
+        },
+      },
+    });
+  }
+
+  async findQuotationByNumber(quotationNumber, excludeQuotationId = null) {
+    await ensureQuotationComparisonSchema();
+    if (!quotationNumber || !String(quotationNumber).trim()) return null;
+    return prisma.vendorQuotation.findFirst({
+      where: {
+        quotation_number: { equals: String(quotationNumber).trim(), mode: 'insensitive' },
+        ...(excludeQuotationId && { id: { not: excludeQuotationId } }),
+        comparison: {
+          deleted_at: null,
+          status: { not: COMPARISON_STATUS.CANCELLED },
+        },
+      },
+      include: {
+        comparison: {
+          select: { id: true, comparison_number: true },
         },
       },
     });
@@ -365,6 +451,25 @@ class QuotationComparisonRepository {
         comparison: {
           select: { id: true, comparison_number: true },
         },
+      },
+    });
+  }
+
+  async findActiveByProductRequestId(productRequestId, excludeComparisonId = null) {
+    await ensureQuotationComparisonSchema();
+    return prisma.quotationComparison.findFirst({
+      where: {
+        product_request_id: productRequestId,
+        deleted_at: null,
+        status: {
+          notIn: [COMPARISON_STATUS.CANCELLED, COMPARISON_STATUS.REJECTED],
+        },
+        ...(excludeComparisonId && { id: { not: excludeComparisonId } }),
+      },
+      select: {
+        id: true,
+        comparison_number: true,
+        status: true,
       },
     });
   }

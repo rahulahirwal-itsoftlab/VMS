@@ -25,10 +25,13 @@ import {
   getPaymentById,
   getPaymentHistory,
   getPaymentStats,
+  getPaymentPipeline,
   approvePayment,
+  executePayment,
   rejectPayment,
   returnPayment,
   cancelPayment,
+  retryPayment,
 } from "../../services/paymentService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
 import { useAuth } from "../../context/AuthContext";
@@ -39,6 +42,17 @@ import { fieldErrorClass, focusValidationField, validateRequiredFields } from ".
 
 const money = (val, cur = "INR") =>
   `${cur} ${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+
+const utrFormatGuidance = (method = "") => {
+  const m = String(method || "").trim().toUpperCase().replace(/\s+/g, "_");
+  if (m === "UPI") return "Enter 12-digit NPCI UPI RRN/UTR or 10–35 char alphanumeric gateway reference containing digits.";
+  if (m === "NEFT") return "Enter 10–25 char alphanumeric NEFT UTR containing digits (e.g., 16-char bank UTR).";
+  if (m === "RTGS") return "Enter 12–25 char alphanumeric RTGS UTR containing digits (e.g., 22-char bank UTR).";
+  if (m === "IMPS") return "Enter 12-digit IMPS RRN or 10–25 char alphanumeric reference containing digits.";
+  if (m === "CHEQUE") return "Enter 6–12 digit cheque number or 6–20 char cheque reference containing digits.";
+  if (m === "CASH") return "Enter 4–35 char cash receipt/voucher reference containing digits.";
+  return "Enter 6–35 char bank/transaction reference (letters, digits, '-' or '/') containing digits.";
+};
 
 const historyEventMeta = (action = "") => {
   const a = action.toLowerCase();
@@ -61,6 +75,7 @@ const PaymentsList = () => {
   const isCaseManager = (user?.role || "").toUpperCase() === ROLES.CASE_MANAGER;
 
   const [payments, setPayments] = useState([]);
+  const [pipeline, setPipeline] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeFilters, setActiveFilters] = useState({});
   const [showActionModal, setShowActionModal] = useState(null); // "approve" | "reject" | "cancel" | "return"
@@ -71,7 +86,105 @@ const PaymentsList = () => {
   const [stats, setStats] = useState(null);
   const [remarks, setRemarks] = useState("");
   const [txnRef, setTxnRef] = useState("");
+  const [actionError, setActionError] = useState("");
   const [validationErrors, setValidationErrors] = useState([]);
+  const [execAmount, setExecAmount] = useState("");
+  const [execPaymentDate, setExecPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [execOutcome, setExecOutcome] = useState("SUCCESS");
+  const [execConfirmed, setExecConfirmed] = useState(false);
+  const [execProofFile, setExecProofFile] = useState(null);
+  const [execProofReference, setExecProofReference] = useState("");
+  const [submittingAction, setSubmittingAction] = useState(false);
+
+  const resetModalState = () => {
+    setShowActionModal(null);
+    setSelectedPayment(null);
+    setRemarks("");
+    setTxnRef("");
+    setActionError("");
+    setValidationErrors([]);
+    setExecAmount("");
+    setExecPaymentDate(new Date().toISOString().slice(0, 10));
+    setExecOutcome("SUCCESS");
+    setExecConfirmed(false);
+    setExecProofFile(null);
+    setExecProofReference("");
+    setSubmittingAction(false);
+  };
+
+  const openActionModal = (row, action) => {
+    const statusUpper = String(row?.status || "").toUpperCase();
+    const approvalUpper = String(row?.approvalStatus || "").toUpperCase();
+    let effectiveAction = action;
+
+    if (action === "approve" && (approvalUpper === "APPROVED" || statusUpper !== "PENDING")) {
+      if (["INITIATED", "PROCESSING"].includes(statusUpper) && [ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user?.role)) {
+        effectiveAction = "execute";
+        toast.info("Payment is already approved. Proceeding to Process / Release Payment.");
+      } else {
+        toast.error("Approval has already been completed for this payment.");
+        return;
+      }
+    }
+
+    setSelectedPayment(row);
+    setShowActionModal(effectiveAction);
+    setRemarks("");
+    setActionError("");
+    setValidationErrors([]);
+    const existingRef = row?.providerTransactionId && row.providerTransactionId !== "-" ? row.providerTransactionId : "";
+    setTxnRef(["approve", "execute"].includes(effectiveAction) ? existingRef : "");
+    setExecAmount(row?.amount !== undefined && row?.amount !== null ? String(row.amount) : "");
+    setExecPaymentDate(
+      row?.paymentDate && !Number.isNaN(new Date(row.paymentDate).getTime())
+        ? new Date(row.paymentDate).toISOString().slice(0, 10)
+        : new Date().toISOString().slice(0, 10),
+    );
+    setExecOutcome("SUCCESS");
+    setExecConfirmed(false);
+    setExecProofFile(null);
+    setExecProofReference(row?.supportingProof?.referenceNote || "");
+  };
+
+  const handleRetryAndProcess = async (row) => {
+    try {
+      setSubmittingAction(true);
+      const res = await retryPayment(row.id);
+      const updated = res?.data;
+      toast.success("Failed payment reopened. Complete Process / Release Payment to settle.");
+      await loadPayments();
+      if (updated) {
+        openActionModal(
+          {
+            ...row,
+            status: updated.currentStatus || updated.status || "INITIATED",
+            approvalStatus: updated.approvalStatus || row.approvalStatus || "APPROVED",
+            providerTransactionId: updated.providerTransactionId || row.providerTransactionId,
+          },
+          "execute",
+        );
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not reopen failed payment.");
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const openExecuteFromPipeline = async (item) => {
+    if (!item?.processingPaymentId) return;
+    const matchRow = payments.find((p) => p.id === item.processingPaymentId);
+    if (matchRow) {
+      openActionModal(matchRow, "execute");
+      return;
+    }
+    try {
+      const fetched = await getPaymentById(item.processingPaymentId);
+      if (fetched) openActionModal(fetched, "execute");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to load payment details for processing.");
+    }
+  };
   const errorsByField = validationErrors.reduce((acc, error) => ({ ...acc, [error.field]: error.message }), {});
 
   const isPaymentApprover = [ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD].includes(user?.role);
@@ -98,9 +211,10 @@ const PaymentsList = () => {
   const loadPayments = useCallback(async () => {
     try {
       setLoading(true);
-      const [data, liveStats] = await Promise.all([
+      const [data, liveStats, livePipeline] = await Promise.all([
         isHistoryPage ? getCompletedPayments() : getPayments(),
         getPaymentStats().catch(() => null),
+        isHistoryPage ? Promise.resolve([]) : getPaymentPipeline().catch(() => []),
       ]);
       let filtered = [...data];
 
@@ -114,6 +228,7 @@ const PaymentsList = () => {
       }
 
       setPayments(filtered);
+      setPipeline(Array.isArray(livePipeline) ? livePipeline : []);
       if (liveStats) setStats(liveStats);
     } catch (err) {
       console.error(err);
@@ -142,42 +257,118 @@ const PaymentsList = () => {
   };
 
   const handlePaymentAction = async () => {
+    if (submittingAction) return;
     try {
+      setActionError("");
+      setSubmittingAction(true);
       const values = { remarks, referenceNo: txnRef };
-      const errors = [
-        ...(showActionModal === "approve" ? validateRequiredFields("paymentApprove", values) : []),
-        ...(["reject", "cancel", "return"].includes(showActionModal)
-          ? validateRequiredFields("approvalReject", values)
-          : []),
-      ];
-      setValidationErrors(errors);
-      if (errors.length) {
-        toast.error(`Cannot ${showActionModal} Payment. Please complete the highlighted fields.`);
-        window.setTimeout(() => focusValidationField(errors[0].field), 0);
-        return;
+
+      if (showActionModal === "execute") {
+        const execErrors = [];
+        if (execOutcome === "SUCCESS") {
+          const parsedAmt = Number(execAmount);
+          const maxRemaining = Number(
+            selectedPayment?.totalRemainingAmount > 0
+              ? selectedPayment.totalRemainingAmount
+              : selectedPayment?.amount || 0,
+          );
+          if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+            execErrors.push({ field: "amount", label: "Payment Amount", message: "Actual payment amount must be greater than 0." });
+          } else if (maxRemaining > 0 && parsedAmt > maxRemaining + 0.01) {
+            execErrors.push({
+              field: "amount",
+              label: "Payment Amount",
+              message: `Recorded amount cannot exceed remaining payable balance (${money(maxRemaining, selectedPayment?.currency)}).`,
+            });
+          }
+          if (!String(txnRef || "").trim()) {
+            execErrors.push({ field: "referenceNo", label: "Transaction Reference / UTR", message: "Transaction reference number / UTR is required." });
+          }
+          if (!execPaymentDate) {
+            execErrors.push({ field: "paymentDate", label: "Payment Date", message: "Payment date is required." });
+          }
+          if (!execConfirmed) {
+            execErrors.push({ field: "confirmed", label: "Settlement Confirmation", message: "Please confirm payment completion before marking as PAID." });
+          }
+        } else if (!String(remarks || "").trim()) {
+          execErrors.push({ field: "remarks", label: "Failure Remarks", message: "Failure reason remarks are required when marking a payment FAILED." });
+        }
+
+        setValidationErrors(execErrors);
+        if (execErrors.length) {
+          toast.error(execErrors[0].message);
+          window.setTimeout(() => focusValidationField(execErrors[0].field), 0);
+          return;
+        }
+
+        await executePayment(selectedPayment.id, {
+          remarks,
+          referenceNo: txnRef,
+          amount: execOutcome === "SUCCESS" ? Number(execAmount) : undefined,
+          paymentDate: execOutcome === "SUCCESS" ? execPaymentDate : undefined,
+          outcome: execOutcome,
+          confirmed: execOutcome === "SUCCESS" ? execConfirmed : undefined,
+          proofFile: execProofFile,
+          proofReference: execProofReference,
+        });
+        toast.success(
+          execOutcome === "FAILED"
+            ? "Payment marked as FAILED and recorded in audit trail."
+            : "Payment settled and marked PAID successfully!",
+        );
+      } else {
+        const errors = [
+          ...(showActionModal === "approve" ? validateRequiredFields("paymentApprove", values) : []),
+          ...(["approve", "reject", "cancel", "return"].includes(showActionModal)
+            ? validateRequiredFields("approvalReject", values)
+            : []),
+        ];
+        setValidationErrors(errors);
+        if (errors.length) {
+          toast.error(`Cannot ${showActionModal} Payment. Please complete the highlighted fields.`);
+          window.setTimeout(() => focusValidationField(errors[0].field), 0);
+          return;
+        }
+        if (showActionModal === "approve") {
+          await approvePayment(selectedPayment.id, remarks, txnRef);
+          toast.success("Payment request approved with UTR validated. Process settlement to complete payout.");
+        } else if (showActionModal === "reject") {
+          await rejectPayment(selectedPayment.id, remarks);
+          toast.success("Payment request rejected");
+        } else if (showActionModal === "return") {
+          await returnPayment(selectedPayment.id, remarks);
+          toast.success("Payment request returned for correction");
+        } else if (showActionModal === "cancel") {
+          await cancelPayment(selectedPayment.id, remarks);
+          toast.success("Payment request cancelled");
+        }
       }
-      if (showActionModal === "approve") {
-        await approvePayment(selectedPayment.id, remarks, txnRef);
-        toast.success("Payment request approved successfully!");
-      } else if (showActionModal === "reject") {
-        await rejectPayment(selectedPayment.id, remarks);
-        toast.success("Payment request rejected");
-      } else if (showActionModal === "return") {
-        await returnPayment(selectedPayment.id, remarks);
-        toast.success("Payment request returned for correction");
-      } else if (showActionModal === "cancel") {
-        await cancelPayment(selectedPayment.id, remarks);
-        toast.success("Payment request cancelled");
-      }
-      setShowActionModal(null);
-      setSelectedPayment(null);
-      setRemarks("");
-      setTxnRef("");
-      setValidationErrors([]);
+
+      resetModalState();
       loadPayments();
     } catch (err) {
       console.error(err);
-      toast.error(err?.response?.data?.message || "Payment operation failed");
+      const data = err?.response?.data || {};
+      const fieldErrors = data.errors && typeof data.errors === "object"
+        ? Object.entries(data.errors).flatMap(([field, msgs]) =>
+            (Array.isArray(msgs) ? msgs : [msgs]).filter(Boolean).map((msg) => ({
+              field,
+              label: field === "referenceNo" ? "Transaction Reference / UTR" : field,
+              message: String(msg),
+            })),
+          )
+        : [];
+      const specificMsg =
+        fieldErrors[0]?.message ||
+        data.message ||
+        "Payment operation failed. Please verify the transaction reference and payment details.";
+      if (fieldErrors.length) {
+        setValidationErrors(fieldErrors);
+      }
+      setActionError(specificMsg);
+      toast.error(specificMsg);
+    } finally {
+      setSubmittingAction(false);
     }
   };
 
@@ -198,6 +389,7 @@ const PaymentsList = () => {
     },
     { key: "invoiceNumber", label: "Invoice #", sortable: true },
     { key: "poNumber", label: "PO Number", sortable: true },
+    { key: "grnNumber", label: "GRN #", sortable: true },
     {
       key: "vendor",
       label: "Vendor",
@@ -219,8 +411,14 @@ const PaymentsList = () => {
           return <span className="font-semibold text-slate-900 dark:text-slate-100">{money(value, row.currency)}</span>;
         }
         return (
-          <div className="space-y-0.5 min-w-28">
+          <div className="space-y-0.5 min-w-32">
             <span className="font-bold text-slate-900 dark:text-slate-100">{money(row.totalAmount || value, row.currency)}</span>
+            {["PENDING", "INITIATED", "PROCESSING", "FAILED"].includes(String(row.status || "").toUpperCase()) &&
+              Math.abs(Number(value || 0) - Number(row.totalAmount || 0)) > 0.01 && (
+              <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                Req: {money(value, row.currency)}
+              </div>
+            )}
             <div className="text-[10px] flex items-center gap-1.5 font-medium">
               <span className="text-emerald-600 dark:text-emerald-400">Paid: {money(row.totalPaidAmount, row.currency)}</span>
               <span className="text-slate-300 dark:text-slate-600">•</span>
@@ -325,7 +523,17 @@ const PaymentsList = () => {
       key: "status",
       label: "Status",
       sortable: true,
-      render: (value) => <StatusBadge status={value} />,
+      render: (value, row) => (
+        <div className="flex flex-col gap-1 items-start">
+          <StatusBadge status={value} />
+          {String(row.approvalStatus || "").toUpperCase() === "APPROVED" &&
+            ["INITIATED", "PROCESSING", "FAILED"].includes(String(value || "").toUpperCase()) && (
+              <span className="inline-flex items-center rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                Approval: APPROVED
+              </span>
+          )}
+        </div>
+      ),
     },
     {
       key: "priority",
@@ -344,7 +552,13 @@ const PaymentsList = () => {
       key: "actions",
       label: "Actions",
       render: (_, row) => {
-        const isPending = row.status === "PENDING" || row.status === "pending";
+        const statusUpper = String(row.status || "").toUpperCase();
+        const approvalUpper = String(row.approvalStatus || "").toUpperCase();
+        const isPendingApproval = statusUpper === "PENDING" && approvalUpper !== "APPROVED";
+        const isReadyForExecution = ["INITIATED", "PROCESSING"].includes(statusUpper);
+        const isFailed = statusUpper === "FAILED";
+        const canProcessRelease = !isHistoryPage && [ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user?.role);
+
         return (
           <div className="flex items-center gap-2">
             <button
@@ -365,43 +579,50 @@ const PaymentsList = () => {
                 <ArrowRight size={13} /> Remaining Payment
               </button>
             )}
-            {!isHistoryPage && isPending && isPaymentApprover && (
+            {!isHistoryPage && isPendingApproval && isPaymentApprover && (
               <>
                 <button
-                  onClick={() => {
-                    setSelectedPayment(row);
-                    setShowActionModal("approve");
-                  }}
+                  onClick={() => openActionModal(row, "approve")}
                   className="rounded-lg bg-green-600 px-3 py-1 text-xs text-white hover:bg-green-700 font-semibold"
                 >
                   Approve
                 </button>
                 <button
-                  onClick={() => {
-                    setSelectedPayment(row);
-                    setShowActionModal("reject");
-                  }}
+                  onClick={() => openActionModal(row, "reject")}
                   className="rounded-lg bg-red-600 px-3 py-1 text-xs text-white hover:bg-red-700 font-semibold"
                 >
                   Reject
                 </button>
                 <button
-                  onClick={() => {
-                    setSelectedPayment(row);
-                    setShowActionModal("return");
-                  }}
+                  onClick={() => openActionModal(row, "return")}
                   className="rounded-lg bg-amber-600 px-3 py-1 text-xs text-white hover:bg-amber-700 font-semibold"
                 >
                   Return
                 </button>
               </>
             )}
-            {!isHistoryPage && isPending && user?.role === ROLES.CASE_MANAGER && (
+            {canProcessRelease && isReadyForExecution && (
               <button
-                onClick={() => {
-                  setSelectedPayment(row);
-                  setShowActionModal("cancel");
-                }}
+                type="button"
+                onClick={() => openActionModal(row, "execute")}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700 font-semibold whitespace-nowrap"
+              >
+                Process / Release Payment
+              </button>
+            )}
+            {canProcessRelease && isFailed && (
+              <button
+                type="button"
+                disabled={submittingAction}
+                onClick={() => handleRetryAndProcess(row)}
+                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs text-white hover:bg-amber-700 font-semibold whitespace-nowrap disabled:opacity-50"
+              >
+                Retry / Re-Process
+              </button>
+            )}
+            {!isHistoryPage && isPendingApproval && user?.role === ROLES.CASE_MANAGER && (
+              <button
+                onClick={() => openActionModal(row, "cancel")}
                 className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-1 text-xs text-slate-700 hover:bg-slate-200 font-semibold"
               >
                 Cancel
@@ -437,9 +658,9 @@ const PaymentsList = () => {
         : {
             options: [
               { label: "Pending", value: "PENDING" },
-              { label: "Under Review", value: "INITIATED" },
+              { label: "Initiated (Approved)", value: "INITIATED" },
               { label: "Approved", value: "APPROVED" },
-              { label: "Rejected", value: "FAILED" },
+              { label: "Failed", value: "FAILED" },
               { label: "Returned for Correction", value: "RETURNED" },
               { label: "Paid", value: "SUCCESS" },
               { label: "Cancelled", value: "CANCELLED" },
@@ -511,7 +732,7 @@ const PaymentsList = () => {
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Approved Payouts</p>
               <p className="mt-2 text-2xl font-extrabold font-heading text-emerald-600 dark:text-emerald-400">{stats?.approved ?? 0}</p>
-              <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">{money(stats?.totalAmount || totalPaid)}</p>
+              <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">{money(stats?.approvedAmount ?? totalPaid)}</p>
             </div>
             <DollarSign className="h-8 w-8 text-emerald-500/30" />
           </div>
@@ -538,16 +759,140 @@ const PaymentsList = () => {
         </div>
       </div>
 
+      {/* Three-Way Matched & Eligible Payment Request Pipeline */}
+      {!isHistoryPage && pipeline.length > 0 && (
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
+                Matched Invoices & Eligible Payment Requests ({pipeline.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Live status of Three-Way Matched invoices across Finance review, approvals, and payout readiness.
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto custom-scrollbar rounded-xl border border-slate-100 dark:border-slate-800">
+            <table className="min-w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/80 font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3">Invoice #</th>
+                  <th className="px-4 py-3">PO # / GRN #</th>
+                  <th className="px-4 py-3">Vendor</th>
+                  <th className="px-4 py-3 text-right">Payable Amount</th>
+                  <th className="px-4 py-3">3-Way Match</th>
+                  <th className="px-4 py-3">Workflow Stage</th>
+                  <th className="px-4 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {pipeline.map((item) => (
+                  <tr key={item.invoiceId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="px-4 py-3 font-bold text-blue-600">
+                      <Link to={`/invoices/${item.invoiceId}`} className="hover:underline">
+                        {item.invoiceNumber}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">{item.poNumber || "—"}</div>
+                      <div className="text-[11px] text-slate-500">{item.grnNumber || "—"}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">{item.vendorName || "—"}</div>
+                      <div className="text-[11px] text-slate-500">{item.vendorCode || ""}</div>
+                    </td>
+                    <td className="px-4 py-3 text-right font-bold text-slate-900 dark:text-slate-100">
+                      {money(item.nextPayableAmount ?? item.remainingAmount, item.currency)}
+                      {item.poPaymentType === "INSTALLMENT" && item.totalInstallments > 0 && (
+                        <div className="text-[10px] font-medium text-slate-500">
+                          Inst {item.paidInstallments}/{item.totalInstallments} (Total {money(item.invoiceTotal, item.currency)})
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusBadge status={item.threeWayMatchStatus || "MATCHED"} />
+                      <div className="mt-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        {item.threeWayMatchPercentage}% Match
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                        ["READY_FOR_PAYMENT", "PAYMENT_APPROVED", "PAID"].includes(item.pipelineStage)
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : ["PARTIALLY_PAID", "PAYMENT_PENDING_RELEASE", "PAYMENT_PROCESSING"].includes(item.pipelineStage)
+                            ? "bg-blue-50 text-blue-700 border-blue-200"
+                            : ["REJECTED", "MATCHING_MISMATCH"].includes(item.pipelineStage)
+                              ? "bg-red-50 text-red-700 border-red-200"
+                              : ["FINANCE_VERIFICATION_PENDING", "AWAITING_MATCH_REVIEW"].includes(item.pipelineStage)
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : "bg-amber-50 text-amber-700 border-amber-200"
+                      }`}>
+                        {item.pipelineStageLabel}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      {["READY_FOR_PAYMENT", "PAYMENT_APPROVED", "PARTIALLY_PAID"].includes(item.pipelineStage) && canCreatePayment ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/payments/new?invoiceId=${item.invoiceId}`)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                        >
+                          <ArrowRight size={13} />
+                          {isPaymentApprover ? "Process Payment" : "Create Payment Request"}
+                        </button>
+                      ) : item.pipelineStage === "PAYMENT_PROCESSING" && item.processingPaymentStatus === "INITIATED" && item.processingPaymentId && [ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user?.role) ? (
+                        <button
+                          type="button"
+                          onClick={() => openExecuteFromPipeline(item)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          <ArrowRight size={13} /> Process / Release Payment
+                        </button>
+                      ) : ["FINANCE_VERIFICATION_PENDING", "AWAITING_MATCH_REVIEW"].includes(item.pipelineStage) && item.threeWayMatchId ? (
+                        <Link
+                          to={`/three-way-matching/${item.threeWayMatchId}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Eye size={13} /> {user?.role === ROLES.FINANCE_HEAD ? "Verify 3-Way Match" : "View Match"}
+                        </Link>
+                      ) : ["PAYMENT_APPROVAL_PENDING", "ON_HOLD", "PENDING_PAYMENT_APPROVAL"].includes(item.pipelineStage) && isPaymentApprover && (user?.role === ROLES.SUPER_ADMIN || !item.paymentApprovalRole || item.paymentApprovalRole === user?.role) ? (
+                        <Link
+                          to={item.paymentApprovalId ? `/approvals?id=${item.paymentApprovalId}` : "/approvals"}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                        >
+                          {item.pipelineStage === "ON_HOLD" ? "Review On Hold" : "Review Approval"}
+                        </Link>
+                      ) : (
+                        <Link
+                          to={`/invoices/${item.invoiceId}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Eye size={13} /> View Invoice
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Data Table */}
       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
         {payments.length > 0 ? (
           <DataTable
             columns={columns}
             data={payments}
-            searchableFields={["paymentNumber", "invoiceNumber", "vendor", "poNumber"]}
+            searchableFields={["paymentNumber", "invoiceNumber", "grnNumber", "vendor", "poNumber"]}
             itemsPerPage={10}
             extraHeaderContent={<FilterBar filters={filters} onFilterChange={setActiveFilters} />}
           />
+        ) : pipeline.length > 0 ? (
+          <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            No payment disbursement transactions recorded yet. Approved invoices ready for payment can be initiated from the pipeline above.
+          </div>
         ) : (
           <EmptyState
             icon={Plus}
@@ -591,6 +936,12 @@ const PaymentsList = () => {
                 <Detail label="Payment Number" value={viewPaymentModal.paymentNumber} />
                 <Detail label="Invoice Number" value={viewPaymentModal.invoiceNumber} />
                 <Detail label="PO Number" value={viewPaymentModal.poNumber} />
+                <Detail label="GRN Number" value={viewPaymentModal.grnNumber} />
+                <Detail label="Transaction / UTR Ref" value={viewPaymentModal.providerTransactionId} />
+                <Detail
+                  label="Payment Date"
+                  value={viewPaymentModal.paymentDate ? new Date(viewPaymentModal.paymentDate).toLocaleString("en-IN") : "Pending Release"}
+                />
                 <Detail label="Vendor Name" value={viewPaymentModal.vendor} />
                 <Detail label="Vendor Code" value={viewPaymentModal.vendorCode} />
                 <Detail label="Requested Amount" value={money(viewPaymentModal.amount, viewPaymentModal.currency)} />
@@ -629,8 +980,28 @@ const PaymentsList = () => {
                     }
                   />
                 )}
-                <Detail label="Invoice Approval" value="APPROVED" />
+                <Detail label="Approval Status" value={viewPaymentModal.approvalStatus || "PENDING"} />
+                <Detail label="Invoice Payment Status" value={viewPaymentModal.invoicePaymentStatus || "UNPAID"} />
                 <Detail label="Current Status" value={<StatusBadge status={viewPaymentModal.status} />} />
+                {viewPaymentModal.supportingProof && (
+                  <Detail
+                    label="Supporting Proof"
+                    value={
+                      viewPaymentModal.supportingProof.url ? (
+                        <a
+                          href={`${import.meta.env.VITE_API_URL?.replace(/\/api\/?$/, "") || "http://localhost:5000"}${viewPaymentModal.supportingProof.url}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-600 hover:underline"
+                        >
+                          {viewPaymentModal.supportingProof.fileName || "View Proof"}
+                        </a>
+                      ) : (
+                        viewPaymentModal.supportingProof.referenceNote || viewPaymentModal.supportingProof.fileName || "Attached"
+                      )
+                    }
+                  />
+                )}
                 <Detail label="Priority" value={viewPaymentModal.priority} />
                 <Detail label="Required Approver Role" value={formatRoleLabel(viewPaymentModal.requiredApprovalRole) || "—"} />
                 <Detail label="Approval Band" value={viewPaymentModal.approvalBand || "—"} />
@@ -811,80 +1182,255 @@ const PaymentsList = () => {
       {/* Action Prompt Dialog */}
       {showActionModal && selectedPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-125 max-w-full space-y-6 rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="w-140 max-w-full max-h-[92vh] overflow-y-auto space-y-5 rounded-2xl bg-white p-6 shadow-2xl">
             <ValidationSummary
-              title={`Cannot ${showActionModal} Payment.`}
+              title={showActionModal === "execute" ? "Cannot Process Payment." : `Cannot ${showActionModal} Payment.`}
               errors={validationErrors}
               onSelect={(field) => focusValidationField(field)}
             />
             <div>
               <h3 className="flex items-center gap-2 text-lg font-bold capitalize text-slate-900">
-                {showActionModal === "approve" ? (
+                {["approve", "execute"].includes(showActionModal) ? (
                   <CheckCircle className="text-green-600" />
                 ) : (
                   <XCircle className="text-red-600" />
                 )}
-                {showActionModal} Payment Request
+                {showActionModal === "execute" ? "Process / Release Payment" : `${showActionModal} Payment Request`}
               </h3>
-              <p className="mt-2 text-sm text-slate-500">
-                Confirm {showActionModal === "return" ? "return for correction" : showActionModal} for payment #
-                {selectedPayment.paymentNumber}.
+              <p className="mt-1.5 text-sm text-slate-500">
+                {showActionModal === "execute"
+                  ? `Approval is already completed for #${selectedPayment.paymentNumber}. Confirm external UPI / bank settlement details or mark transaction failed.`
+                  : `Confirm ${showActionModal === "return" ? "return for correction" : showActionModal} for payment #${selectedPayment.paymentNumber}.`}
               </p>
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div><span className="text-slate-500">Method:</span> <strong className="text-slate-800">{selectedPayment.paymentMethod || "NEFT"}</strong></div>
+                <div><span className="text-slate-500">Request Amount:</span> <strong className="text-slate-800">{money(selectedPayment.amount, selectedPayment.currency)}</strong></div>
+                <div><span className="text-slate-500">Payment Status:</span> <strong className="text-slate-800">{selectedPayment.status}</strong></div>
+                <div><span className="text-slate-500">Approval Status:</span> <strong className="text-emerald-700">{selectedPayment.approvalStatus || "PENDING"}</strong></div>
+                {selectedPayment.totalRemainingAmount !== undefined && (
+                  <div className="col-span-2">
+                    <span className="text-slate-500">Outstanding Invoice Balance:</span>{" "}
+                    <strong className="text-amber-700">{money(selectedPayment.totalRemainingAmount, selectedPayment.currency)}</strong>
+                  </div>
+                )}
+                <div className="col-span-2 truncate"><span className="text-slate-500">Vendor:</span> <strong className="text-slate-800">{selectedPayment.vendor || "-"}</strong></div>
+              </div>
             </div>
+
+            {actionError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+                {actionError}
+              </div>
+            )}
+
+            {showActionModal === "execute" && (
+              <div className="space-y-4">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-700">
+                    Transaction Outcome *
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExecOutcome("SUCCESS")}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                        execOutcome === "SUCCESS"
+                          ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      Confirm Settled (Mark PAID)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExecOutcome("FAILED");
+                        setExecConfirmed(false);
+                      }}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                        execOutcome === "FAILED"
+                          ? "border-red-600 bg-red-50 text-red-800"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      Mark Transaction Failed
+                    </button>
+                  </div>
+                </div>
+
+                {execOutcome === "SUCCESS" && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-700">
+                          Actual Amount Paid ({selectedPayment.currency || "INR"}) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          name="amount"
+                          value={execAmount}
+                          onChange={(e) => setExecAmount(e.target.value)}
+                          className={`w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.amount)}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-700">
+                          Payment Date *
+                        </label>
+                        <input
+                          type="date"
+                          name="paymentDate"
+                          value={execPaymentDate}
+                          max={new Date().toISOString().slice(0, 10)}
+                          onChange={(e) => setExecPaymentDate(e.target.value)}
+                          className={`w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.paymentDate)}`}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-700">
+                        Transaction Reference Number / UTR *
+                      </label>
+                      <input
+                        type="text"
+                        value={txnRef}
+                        onChange={(e) => {
+                          setTxnRef(e.target.value);
+                          if (actionError) setActionError("");
+                        }}
+                        placeholder="Enter bank UTR / UPI RRN / cheque reference"
+                        name="referenceNo"
+                        className={`w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-mono outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.referenceNo)}`}
+                      />
+                      <p className="mt-1.5 text-[11px] text-slate-500">
+                        {utrFormatGuidance(selectedPayment.paymentMethod)}
+                        {selectedPayment.paymentProvider === "MANUAL"
+                          ? " Note: External UPI/bank confirmation is not auto-verified."
+                          : ""}
+                      </p>
+                    </div>
+
+                    <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <label className="block text-xs font-semibold uppercase text-slate-700">
+                        Supporting Payment Proof (Optional)
+                      </label>
+                      <input
+                        type="file"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp"
+                        onChange={(e) => setExecProofFile(e.target.files?.[0] || null)}
+                        className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100"
+                      />
+                      {execProofFile && (
+                        <div className="flex items-center justify-between text-[11px] text-emerald-700 font-medium">
+                          <span className="truncate">Selected: {execProofFile.name}</span>
+                          <button type="button" onClick={() => setExecProofFile(null)} className="text-red-600 hover:underline ml-2">
+                            Remove
+                          </button>
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={execProofReference}
+                        onChange={(e) => setExecProofReference(e.target.value)}
+                        placeholder="Optional proof reference / UPI receipt note"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-blue-600"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        name="confirmed"
+                        checked={execConfirmed}
+                        onChange={(e) => setExecConfirmed(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        I confirm the external bank / UPI payout for this approved request has settled and matches the recorded UTR and amount.
+                      </span>
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
 
             {showActionModal === "approve" && (
               <div>
-                <label className="mb-2 block text-xs font-semibold uppercase text-slate-700">
-                  Transaction Reference Number / UTR
+                <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-700">
+                  Transaction Reference Number / UTR *
                 </label>
                 <input
                   type="text"
                   value={txnRef}
-                  onChange={(e) => setTxnRef(e.target.value)}
-                  placeholder="UTR-2026-9988-11"
+                  onChange={(e) => {
+                    setTxnRef(e.target.value);
+                    if (actionError) setActionError("");
+                  }}
+                  placeholder="Enter bank UTR / UPI RRN / cheque reference"
                   name="referenceNo"
-                  className={`w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.referenceNo)}`}
+                  className={`w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-mono outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.referenceNo)}`}
                 />
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  {utrFormatGuidance(selectedPayment.paymentMethod)}
+                  {selectedPayment.paymentProvider === "MANUAL"
+                    ? " Note: External UPI/bank confirmation is not auto-verified."
+                    : ""}
+                </p>
               </div>
             )}
 
             <div>
               <label className="mb-2 block text-xs font-semibold uppercase text-slate-700">
-                Audit Trail Remarks *
+                {showActionModal === "execute" && execOutcome === "FAILED"
+                  ? "Failure Reason Remarks *"
+                  : `Audit Trail Remarks ${showActionModal === "execute" ? "(Optional)" : "*"}`}
               </label>
               <textarea
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
-                placeholder="Include confirmation, return, or rejection comments..."
+                placeholder={
+                  showActionModal === "execute"
+                    ? (execOutcome === "FAILED"
+                        ? "Explain why the transaction failed (e.g., UPI timeout, bank decline)..."
+                        : "Optional settlement confirmation notes...")
+                    : "Include confirmation, return, or rejection comments..."
+                }
                 name="remarks"
                 className={`h-24 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-600 ${fieldErrorClass(errorsByField.remarks)}`}
-                required
+                required={showActionModal !== "execute" || execOutcome === "FAILED"}
               />
             </div>
             <div className="flex justify-end gap-3">
               <button
-                onClick={() => {
-                  setShowActionModal(null);
-                  setSelectedPayment(null);
-                  setRemarks("");
-                  setTxnRef("");
-                  setValidationErrors([]);
-                }}
-                className="rounded-xl border px-4 py-2 text-sm hover:bg-slate-50"
+                type="button"
+                disabled={submittingAction}
+                onClick={resetModalState}
+                className="rounded-xl border px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
+                type="button"
+                disabled={submittingAction}
                 onClick={handlePaymentAction}
-                className={`rounded-xl px-4 py-2 text-sm font-semibold capitalize text-white ${
-                  showActionModal === "reject"
+                className={`rounded-xl px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 ${
+                  showActionModal === "reject" || (showActionModal === "execute" && execOutcome === "FAILED")
                     ? "bg-red-600 hover:bg-red-700"
                     : showActionModal === "return"
                     ? "bg-amber-600 hover:bg-amber-700"
+                    : showActionModal === "execute"
+                    ? "bg-blue-600 hover:bg-blue-700"
                     : "bg-green-600 hover:bg-green-700"
                 }`}
               >
-                Confirm {showActionModal}
+                {submittingAction
+                  ? "Processing..."
+                  : showActionModal === "execute"
+                  ? (execOutcome === "FAILED" ? "Record Failed Payment" : "Confirm Settled & Mark PAID")
+                  : `Confirm ${showActionModal}`}
               </button>
             </div>
           </div>

@@ -79,6 +79,16 @@ class PaymentApprovalController {
     });
   });
 
+  holdPaymentApproval = asyncHandler(async (req, res) => {
+    const holdReason = req.body?.holdReason || req.body?.remarks || req.body?.remarksText || '';
+    const approval = await paymentApprovalService.holdPaymentApproval(req.params.id, req.user, holdReason);
+    res.status(200).json({
+      success: true,
+      message: 'Payment approval placed on hold.',
+      data: approval,
+    });
+  });
+
   /**
    * Get audit/action history for a payment approval.
    */

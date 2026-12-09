@@ -34,7 +34,6 @@ const ALL_ROLES = [
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
   ROLES.CASE_MANAGER,
-  ROLES.FINANCE_HEAD,
 ];
 
 const ADMIN_ONLY = [
@@ -97,7 +96,6 @@ const REPORT_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
-  ROLES.FINANCE_HEAD,
 ];
 
 // Demo authentication fallback for static warehouse demo login

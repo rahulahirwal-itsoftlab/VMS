@@ -1,5 +1,8 @@
+import fs from 'fs';
+import path from 'path';
 import asyncHandler from '../../middleware/asyncHandler.middleware.js';
 import invoiceService from './invoice.service.js';
+import { INVOICE_UPLOAD_DIR } from './invoice.upload.js';
 import { generateInvoicePdf } from './invoice.pdf.js';
 import { processInvoiceOcr as processInvoiceOcrService } from './invoice.ocr.service.js';
 import invoiceOcrPersistenceService from './invoice.ocr.persistence.service.js';
@@ -1095,6 +1098,16 @@ const buildOcrDraftResponsePayload = async (draft) => {
 
   return {
     draftId: draft.id,
+    ocrDocumentId: draft.ocr_document_id,
+    ocrDocument: {
+      id: draft.ocr_document_id,
+      fileName: draft.source_file_name,
+      fileUrl: draft.file_url,
+      fileType: draft.mime_type,
+      fileSize: draft.file_size,
+      status: draft.ocr_status,
+      confidence: Number(draft.ocr_confidence || 0),
+    },
     ocrDraft: {
       id: draft.id,
       ocrDocumentId: draft.ocr_document_id,
@@ -1170,10 +1183,71 @@ const buildOcrDraftResponsePayload = async (draft) => {
 
 
 class InvoiceController {
-  // ─── Create ────────────────────────────────────────────────────────────────
+  // ─── Create / Draft / Submit / Hold ────────────────────────────────────────
+  getNextInvoiceNumber = asyncHandler(async (_req, res) => {
+    const invoiceNumber = await invoiceService.getNextInvoiceNumber();
+    res.status(200).json({ success: true, data: { invoiceNumber } });
+  });
+
   createInvoice = asyncHandler(async (req, res) => {
     const invoice = await invoiceService.createInvoice(req.body, req.user, req);
-    res.status(201).json({ success: true, message: 'Invoice created successfully.', data: invoice });
+    const isDraft = String(invoice?.status || '').toUpperCase() === 'DRAFT';
+    res.status(201).json({
+      success: true,
+      message: isDraft ? 'Invoice saved as draft.' : 'Invoice created and submitted successfully.',
+      data: invoice,
+    });
+  });
+
+  updateInvoice = asyncHandler(async (req, res) => {
+    const invoice = await invoiceService.updateInvoice(req.params.id, req.body, req.user, req);
+    res.status(200).json({
+      success: true,
+      message: req.body?.saveAsDraft === false || req.body?.saveAsDraft === 'false'
+        ? 'Invoice updated and submitted successfully.'
+        : 'Invoice draft updated successfully.',
+      data: invoice,
+    });
+  });
+
+  submitInvoice = asyncHandler(async (req, res) => {
+    const invoice = await invoiceService.submitInvoice(req.params.id, req.user, req);
+    res.status(200).json({
+      success: true,
+      message: 'Invoice submitted to Three-Way Matching successfully.',
+      data: invoice,
+    });
+  });
+
+  holdInvoice = asyncHandler(async (req, res) => {
+    const { remarks } = req.body || {};
+    const invoice = await invoiceService.holdInvoice(req.params.id, req.user, remarks, req);
+    res.status(200).json({
+      success: true,
+      message: 'Invoice placed on hold.',
+      data: invoice,
+    });
+  });
+
+  downloadUploadedAttachment = asyncHandler(async (req, res) => {
+    const invoice = await invoiceService.getInvoiceById(req.params.id, req.user);
+    if (!invoice) throw new ApiError(404, 'Invoice not found.');
+    const attachmentUrl = invoice.file_url || invoice.fileUrl || invoice.attachments?.[0]?.file_url;
+    if (!attachmentUrl) {
+      throw new ApiError(404, 'No uploaded invoice document found for this invoice.');
+    }
+    const fileName = path.basename(String(attachmentUrl));
+    const resolvedPath = path.resolve(INVOICE_UPLOAD_DIR, fileName);
+    if (!resolvedPath.startsWith(path.resolve(INVOICE_UPLOAD_DIR)) || !fs.existsSync(resolvedPath)) {
+      throw new ApiError(404, 'Uploaded invoice document file was not found on server.');
+    }
+    const displayName = String(invoice.file_name || invoice.attachments?.[0]?.original_file_name || fileName).replace(/[/\?%*:|"<>]/g, '_');
+    const mimeType = invoice.file_mime || invoice.attachments?.[0]?.file_type || 'application/pdf';
+    res.set({
+      'Content-Type': mimeType,
+      'Content-Disposition': `inline; filename="${displayName}"`,
+    });
+    fs.createReadStream(resolvedPath).pipe(res);
   });
 
   // ─── List & Get ────────────────────────────────────────────────────────────
@@ -1837,6 +1911,7 @@ class InvoiceController {
 
     const normalizedOCRData = {
         draftId: ocrDraft?.id || null,
+        ocrDocumentId: ocrDraft?.ocrDocumentId || ocrDocument.id,
         ocrDraft,
         ocr: normalizedOcr,
         vendorCode: invoiceDraft.vendor?.vendorCode || extracted.vendor?.vendorCode || null,
@@ -1850,6 +1925,7 @@ class InvoiceController {
         ocrDocument: {
           id: ocrDraft?.ocrDocumentId || ocrDocument.id,
           fileName: ocrDraft?.sourceFileName || ocrDocument.fileName,
+          fileUrl: ocrDraft?.fileUrl || ocrDocument.fileReference || null,
           fileType: ocrDraft?.mimeType || ocrDocument.fileType,
           status: ocrDraft?.draftStatus || ocrDocument.status,
           confidence: Number(ocrResult.confidence || 0),
@@ -2048,7 +2124,8 @@ class InvoiceController {
   });
 
   getOcrInvoiceDraft = asyncHandler(async (req, res) => {
-    const draft = await invoiceOcrPersistenceService.getDraftRecord(req.params.draftId, req.user);
+    const draft = await invoiceOcrPersistenceService.getDraftRecord(req.params.draftId, req.user)
+      || await invoiceOcrPersistenceService.getDraftRecordByOcrDocumentId(req.params.draftId, req.user);
     if (!draft) {
       throw new ApiError(404, 'OCR invoice draft not found.');
     }
@@ -2083,8 +2160,9 @@ class InvoiceController {
           : 'Invoice OCR is still processing.',
         data: {
           ...data,
-          jobId: data.ocrDraft?.ocrDocumentId || ocrId,
-          ocrId: data.ocrDraft?.ocrDocumentId || ocrId,
+          jobId: data.ocrDocumentId || data.ocrDraft?.ocrDocumentId || ocrId,
+          ocrId: data.ocrDocumentId || data.ocrDraft?.ocrDocumentId || ocrId,
+          ocrDocumentId: data.ocrDocumentId || data.ocrDraft?.ocrDocumentId || ocrId,
           status,
           processingStatus: status,
           stage: status === 'FAILED' ? 'FAILED' : 'COMPLETED',

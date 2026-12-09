@@ -190,6 +190,16 @@ const Navbar = () => {
                               navigate(`/product-requests?id=${targetId}`);
                               return;
                             }
+                            if (entityType === "quotation_comparison" && targetId) {
+                              markNotificationRead(n).catch(() => {});
+                              navigate(`/compare-quotations/${targetId}?tab=recommend`);
+                              return;
+                            }
+                            if (entityType === "receipt_document" && targetId) {
+                              markNotificationRead(n).catch(() => {});
+                              navigate(`/receipt-documents/${targetId}`);
+                              return;
+                            }
                             navigate("/notifications");
                           }}
                         >

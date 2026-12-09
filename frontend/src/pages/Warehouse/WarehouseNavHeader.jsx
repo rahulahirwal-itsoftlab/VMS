@@ -12,6 +12,7 @@ import {
   History,
   FileSpreadsheet,
   LogOut,
+  ClipboardCheck,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { hasPermission, PERMISSIONS } from "../../config/permissions";
@@ -30,7 +31,7 @@ const WAREHOUSE_TABS = [
     title: "Warehouses",
     path: "/warehouse/warehouses",
     icon: WarehouseIcon,
-    permission: PERMISSIONS.MANAGE_WAREHOUSES,
+    permission: PERMISSIONS.VIEW_WAREHOUSE,
   },
   {
     title: "Items",
@@ -42,6 +43,12 @@ const WAREHOUSE_TABS = [
     title: "Stock Inventory",
     path: "/warehouse/stock",
     icon: Boxes,
+    permission: PERMISSIONS.VIEW_WAREHOUSE,
+  },
+  {
+    title: "Receipt Documents",
+    path: "/warehouse/receipt-documents",
+    icon: ClipboardCheck,
     permission: PERMISSIONS.VIEW_WAREHOUSE,
   },
   {

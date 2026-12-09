@@ -107,7 +107,6 @@ const canApproveAtStage = (role, status) => {
   }
   if (normalizedRole === ROLES.TEAM_LEAD && status === "PENDING_TEAM_LEAD") return true;
   if (normalizedRole === ROLES.MANAGER && status === "PENDING_MANAGER") return true;
-  if (normalizedRole === ROLES.FINANCE_HEAD && status === "PENDING_FINANCE_HEAD") return true;
   return false;
 };
 
@@ -214,7 +213,7 @@ const initialFormState = (user) => ({
   productCode: "",
   productDescription: "",
   unit: "",
-  quantity: "1",
+  quantity: "",
   estimatedUnitPrice: "",
   currency: "INR",
   priority: "MEDIUM",
@@ -256,9 +255,6 @@ const ProductRequestsList = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestIdParam = routeIdParam || searchParams.get("id");
   const initialStatusParam = searchParams.get("status");
-  const isTeamLead = normalizeRoleKey(user?.role) === ROLES.TEAM_LEAD;
-  const isManager = normalizeRoleKey(user?.role) === ROLES.MANAGER;
-  const isFinanceHead = normalizeRoleKey(user?.role) === ROLES.FINANCE_HEAD;
 
   const canCreateRequest = hasPermission(user, PERMISSIONS.MANAGE_PRODUCT_REQUESTS);
   const canApproveRequests = hasPermission(user, PERMISSIONS.APPROVE_PRODUCT_REQUESTS);
@@ -293,17 +289,7 @@ const ProductRequestsList = () => {
   const [filters, setFilters] = useState({
     search: "",
     department: "",
-    status:
-      initialStatusParam ||
-      (!requestIdParam
-        ? isTeamLead
-          ? "PENDING_TEAM_LEAD"
-          : isManager
-            ? "PENDING_MANAGER"
-            : isFinanceHead
-              ? "PENDING_FINANCE_HEAD"
-              : ""
-        : ""),
+    status: initialStatusParam || "",
     priority: "",
     startDate: "",
     endDate: "",
@@ -417,7 +403,10 @@ const ProductRequestsList = () => {
       productCode: record.productCode || "",
       productDescription: record.productDescription || "",
       unit: record.unit || "",
-      quantity: String(record.quantity || 1),
+      quantity:
+        record.quantity !== undefined && record.quantity !== null
+          ? String(record.quantity)
+          : "",
       estimatedUnitPrice: String(record.estimatedUnitPrice ?? ""),
       currency: record.currency || "INR",
       priority: record.priority || "MEDIUM",
@@ -450,8 +439,9 @@ const ProductRequestsList = () => {
     if (!formData.requesterName.trim()) return setFormError("Requester name is required.");
     if (!formData.department.trim()) return setFormError("Department is required.");
     if (!formData.productName.trim()) return setFormError("Product name is required.");
-    if (!Number(formData.quantity) || Number(formData.quantity) <= 0) {
-      return setFormError("Quantity must be greater than 0.");
+    const parsedQuantity = Number(formData.quantity);
+    if (!String(formData.quantity || "").trim() || !Number.isInteger(parsedQuantity) || parsedQuantity <= 0) {
+      return setFormError("Quantity must be a valid positive integer.");
     }
     if (formData.estimatedUnitPrice === "" || Number(formData.estimatedUnitPrice) < 0) {
       return setFormError("Valid estimated unit price is required.");
@@ -574,7 +564,7 @@ const ProductRequestsList = () => {
       render: (value, row) => (
         <div>
           <span className="font-semibold tabular-nums">
-            {value} {row.unit || ""}
+            {[value, row.unit].filter(Boolean).join(" ")}
           </span>
           {row.orderedQuantity > 0 && row.remainingQuantity > 0 ? (
             <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
@@ -1002,8 +992,10 @@ const ProductRequestsList = () => {
                     </label>
                     <input
                       type="text"
+                      name="unit"
                       value={formData.unit}
                       onChange={(e) => setFormData((p) => ({ ...p, unit: e.target.value }))}
+                      placeholder="e.g., PCS, Nos, Boxes"
                       className={inputClass}
                     />
                   </div>
@@ -1025,11 +1017,15 @@ const ProductRequestsList = () => {
                     Quantity *
                   </label>
                   <input
-                    type="number"
-                    min="0.001"
-                    step="any"
+                    type="text"
+                    inputMode="numeric"
+                    name="quantity"
                     value={formData.quantity}
-                    onChange={(e) => setFormData((p) => ({ ...p, quantity: e.target.value }))}
+                    onChange={(e) => {
+                      const nextQuantity = e.target.value.replace(/\D+/g, "");
+                      setFormData((p) => ({ ...p, quantity: nextQuantity }));
+                    }}
+                    placeholder="Enter quantity"
                     className={inputClass}
                     required
                   />
@@ -1203,7 +1199,7 @@ const ProductRequestsList = () => {
                     ["Product Code", detailTarget.productCode || "N/A"],
                     [
                       "Quantity",
-                      `${detailTarget.quantity} ${detailTarget.unit || ""} (Ordered: ${detailTarget.orderedQuantity || 0}, Remaining: ${detailTarget.remainingQuantity ?? detailTarget.quantity})`,
+                      `${[detailTarget.quantity, detailTarget.unit].filter(Boolean).join(" ")} (Ordered: ${detailTarget.orderedQuantity || 0}, Remaining: ${detailTarget.remainingQuantity ?? detailTarget.quantity})`,
                     ],
                     ["Estimated Unit Price", money(detailTarget.estimatedUnitPrice, detailTarget.currency)],
                     ["Total Estimated Amount", money(detailTarget.totalEstimatedAmount, detailTarget.currency)],

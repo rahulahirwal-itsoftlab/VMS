@@ -216,6 +216,9 @@ const PurchaseOrderDetails = () => {
         value: po.selectedQuotation?.quotationNumber || null,
       },
       { label: "Department", value: po.department },
+      { label: "Quotation Validity", value: po.quotationValidUntil ? fmtDate(po.quotationValidUntil) : null },
+      { label: "Delivery Timeline", value: po.deliveryTimeline },
+      { label: "Warranty", value: po.warranty },
       { label: "Cost Center", value: po.costCenter },
       { label: "Requester", value: po.requester },
       { label: "Buyer", value: po.buyer },
@@ -641,6 +644,7 @@ const PurchaseOrderDetails = () => {
               <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">Payment Conditions</h4>
               <div className="text-xs space-y-1.5 text-slate-750 dark:text-slate-300">
                 <p><strong>Payment Terms:</strong> {po.paymentTerms || "No payment terms defined"}</p>
+                {po.deliveryTerms && <p><strong>Commercial &amp; Delivery Terms:</strong> {po.deliveryTerms}</p>}
                 <div className="flex items-center gap-2">
                   <strong>Payment Type:</strong>
                   <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${

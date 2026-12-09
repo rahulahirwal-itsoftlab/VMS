@@ -234,6 +234,7 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
     grnCount: prisma.goodsReceiptNote.count,
     grnCreate: prisma.goodsReceiptNote.create,
     grnUpdate: prisma.goodsReceiptNote.update,
+    grnUpdateMany: prisma.goodsReceiptNote.updateMany,
     grnItemUpdate: prisma.goodsReceiptItem.update,
     grnItemDeleteMany: prisma.goodsReceiptItem.deleteMany,
     dcFindFirst: prisma.deliveryChallan.findFirst,
@@ -638,6 +639,17 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
         }
       }
       return hydrateGrn(g);
+    };
+    prisma.goodsReceiptNote.updateMany = async ({ where = {}, data = {} }) => {
+      let count = 0;
+      for (const g of state.grns) {
+        if (where.id && g.id !== where.id) continue;
+        if (where.deleted_at === null && g.deleted_at != null) continue;
+        if (where.status?.in && !where.status.in.includes(g.status)) continue;
+        Object.assign(g, data, { updated_at: new Date() });
+        count += 1;
+      }
+      return { count };
     };
     prisma.deliveryChallan.findFirst = async ({ where } = {}) =>
       state.dcs.find((d) => (!where?.purchase_order_id || d.purchase_order_id === where.purchase_order_id) && (!where?.id || d.id === where.id)) || null;
@@ -1372,7 +1384,7 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
     });
     assert.ok([400, 403, 409].includes(preApprovalPay.status), 'Payment before invoice approval must be blocked');
 
-    // Finance Head approves 3-Way Match (transitions invoice to approval stage)
+    // Finance Head approves 3-Way Match -> creates amount-based PaymentApproval (Process 2)
     const fhApproveMatch = await invokeApp({
       method: 'PATCH',
       url: `/api/v1/three-way-matching/${matchRec.id}/approve`,
@@ -1381,49 +1393,9 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
     });
     assert.equal(fhApproveMatch.status, 200);
 
-    // Approve Invoice across tiers (Case Manager 403 -> TL -> Manager -> Finance Head)
-    const cmApproveInv = await invokeApp({
-      method: 'PATCH',
-      url: `/api/v1/invoices/${invId}/approve`,
-      headers: { authorization: `Bearer ${tokenFor(USERS[UUIDS.CM])}` },
-      body: { remarks: 'Invalid self approve' },
-    });
-    assert.equal(cmApproveInv.status, 403);
-
-    let invStatus = fhApproveMatch.json.data?.invoice?.status || state.invoices.find((i) => i.id === invId)?.status;
-    if (invStatus === 'PENDING_TEAM_LEAD') {
-      const tlInv = await invokeApp({
-        method: 'PATCH',
-        url: `/api/v1/invoices/${invId}/approve`,
-        headers: { authorization: `Bearer ${tokenFor(USERS[UUIDS.TL])}` },
-        body: { remarks: 'TL approved' },
-      });
-      if (tlInv.status === 200) invStatus = tlInv.json.data.status;
-    }
-    if (invStatus === 'PENDING_MANAGER') {
-      const mgrInv = await invokeApp({
-        method: 'PATCH',
-        url: `/api/v1/invoices/${invId}/approve`,
-        headers: { authorization: `Bearer ${tokenFor(USERS[UUIDS.MGR])}` },
-        body: { remarks: 'Manager approved' },
-      });
-      assert.equal(mgrInv.status, 200);
-      invStatus = mgrInv.json.data.status;
-    }
-    if (invStatus === 'PENDING_FINANCE_HEAD') {
-      const fhInv = await invokeApp({
-        method: 'PATCH',
-        url: `/api/v1/invoices/${invId}/approve`,
-        headers: { authorization: `Bearer ${tokenFor(USERS[UUIDS.FH])}` },
-        body: { remarks: 'FH approved' },
-      });
-      assert.equal(fhInv.status, 200);
-      invStatus = fhInv.json.data.status;
-    }
-    assert.equal(invStatus, 'APPROVED', 'Invoice must reach APPROVED after multi-tier approval');
-
-    // Approve PaymentApproval created on final invoice approval
+    // Approve PaymentApproval created after matching verification
     const pa = state.paymentApprovals.find((p) => p.invoice_id === invId);
+    assert.ok(pa, 'PaymentApproval must be generated on 3-way match verification');
     if (pa && pa.status === 'PENDING') {
       const cmApprovePa = await invokeApp({
         method: 'POST',
@@ -1512,8 +1484,8 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
     assert.equal(repPay.status, 200);
 
     // 5-Role RBAC checks across sensitive modules
-    // CM, TL, MGR cannot manage users -> 403; SUPER_ADMIN & FINANCE_HEAD hold MANAGE_USERS per RBAC config
-    for (const nonUserMgrId of [UUIDS.CM, UUIDS.TL, UUIDS.MGR]) {
+    // CM, TL, MGR, FINANCE_HEAD cannot manage users -> 403; only SUPER_ADMIN holds MANAGE_USERS per RBAC config
+    for (const nonUserMgrId of [UUIDS.CM, UUIDS.TL, UUIDS.MGR, UUIDS.FH]) {
       const usersDenied = await invokeApp({
         method: 'GET',
         url: '/api/v1/users',
@@ -1521,7 +1493,7 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
       });
       assert.equal(usersDenied.status, 403, `Role ${USERS[nonUserMgrId].role} must not access User Management`);
     }
-    for (const userMgrId of [UUIDS.ADMIN, UUIDS.FH]) {
+    for (const userMgrId of [UUIDS.ADMIN]) {
       const usersAllowed = await invokeApp({
         method: 'GET',
         url: '/api/v1/users',
@@ -1705,6 +1677,7 @@ test('E2E Procurement Pipeline: Vendor -> Product Request -> Compare Quotation -
     prisma.goodsReceiptNote.count = originals.grnCount;
     prisma.goodsReceiptNote.create = originals.grnCreate;
     prisma.goodsReceiptNote.update = originals.grnUpdate;
+    prisma.goodsReceiptNote.updateMany = originals.grnUpdateMany;
     prisma.goodsReceiptItem.update = originals.grnItemUpdate;
     prisma.goodsReceiptItem.deleteMany = originals.grnItemDeleteMany;
     prisma.deliveryChallan.findFirst = originals.dcFindFirst;

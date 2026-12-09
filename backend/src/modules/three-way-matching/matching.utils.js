@@ -273,6 +273,26 @@ const documentSnapshot = ({ invoice, po, grns, deliveryChallan }) => {
           grnIds: grns.map((g) => g.id),
           grnNumber: grns.map((g) => g.grn_number).filter(Boolean).join(', '),
           receivedDate: primaryGrn.receipt_date || primaryGrn.delivery_date,
+          warehouseId: primaryGrn.warehouse_id || null,
+          warehouseName: primaryGrn.warehouse?.name || primaryGrn.warehouse_name || null,
+          inventoryPostingStatus:
+            primaryGrn.inventory_posting_status || (primaryGrn.inventory_posted_at ? 'POSTED' : 'PENDING'),
+          totalReceivedQuantity: combinedGrnItems.reduce(
+            (sum, it) => sum + toNumber(it.receivedQuantity ?? it.received_quantity ?? it.quantity),
+            0,
+          ),
+          totalAcceptedQuantity: combinedGrnItems.reduce(
+            (sum, it) => sum + toNumber(it.acceptedQuantity ?? it.accepted_quantity),
+            0,
+          ),
+          totalRejectedQuantity: combinedGrnItems.reduce(
+            (sum, it) => sum + toNumber(it.rejectedQuantity ?? it.rejected_quantity),
+            0,
+          ),
+          totalDamagedQuantity: combinedGrnItems.reduce(
+            (sum, it) => sum + toNumber(it.damagedQuantity ?? it.damaged_quantity ?? it.defectiveQuantity ?? it.defective_quantity),
+            0,
+          ),
           remarks: primaryGrn.remarks,
           grandTotal: fromPaise(combinedGrnTotalPaise),
           gstAmount: fromPaise(combinedGrnGstPaise),
@@ -323,11 +343,12 @@ const comparisonDetail = ({
   deliveryChallanValue = undefined,
   notFound = false,
   pending = false,
+  unavailable = false,
 }) => ({
   field,
   label: field.replace(/_/g, ' '),
-  status: pending || notFound ? 'PENDING' : ok ? 'MATCHED' : 'MISMATCH',
-  reason: ok ? 'Matched against live database records.' : reason,
+  status: unavailable ? 'UNAVAILABLE' : pending || notFound ? 'PENDING' : ok ? 'MATCHED' : 'MISMATCH',
+  reason: unavailable ? reason : ok ? 'Matched against live database records.' : reason,
   po_value: poValue,
   grn_value: grnValue,
   delivery_challan_value: deliveryChallanValue,
@@ -342,7 +363,8 @@ const comparisonDetail = ({
 const aggregateStatus = (details) => {
   if (!details.length) return 'PENDING';
   const statuses = details.map((detail) => detail.status);
-  if (statuses.every((status) => status === 'MATCHED')) return 'MATCHED';
+  if (statuses.every((status) => status === 'UNAVAILABLE')) return 'UNAVAILABLE';
+  if (statuses.every((status) => status === 'MATCHED' || status === 'UNAVAILABLE')) return 'MATCHED';
   if (statuses.some((status) => status === 'MISMATCH')) return 'MISMATCH';
   if (statuses.some((status) => status === 'PENDING')) return 'PENDING';
   return 'MISMATCH';
@@ -360,7 +382,7 @@ const aggregateDetails = (results, fields, label) => {
   }
 
   const status = aggregateStatus(grouped);
-  const failures = grouped.filter((item) => item.status !== 'MATCHED');
+  const failures = grouped.filter((item) => item.status !== 'MATCHED' && item.status !== 'UNAVAILABLE');
   const first = failures[0] || grouped[0];
   return {
     ...first,
@@ -368,11 +390,13 @@ const aggregateDetails = (results, fields, label) => {
     label,
     status,
     reason:
-      status === 'MATCHED'
-        ? 'Matched against live database records.'
-        : failures.map((item) => item.reason).filter(Boolean).join(' ') || first.reason,
+      status === 'UNAVAILABLE'
+        ? first.reason
+        : status === 'MATCHED'
+          ? 'Matched against live database records.'
+          : failures.map((item) => item.reason).filter(Boolean).join(' ') || first.reason,
     matchedCount: grouped.filter((item) => item.status === 'MATCHED').length,
-    totalCount: grouped.length,
+    totalCount: grouped.filter((item) => item.status !== 'UNAVAILABLE').length,
     details: grouped,
   };
 };
@@ -423,11 +447,12 @@ export const compareThreeWayDocuments = ({
       deliveryChallanValue,
       notFound: opts.notFound,
       pending: opts.pending,
+      unavailable: opts.unavailable,
     });
     results.push(detail);
     logMatchingDetail(detail);
     if (detail.status === 'MATCHED') matched.push(field);
-    else unmatched.push(detail);
+    else if (detail.status !== 'UNAVAILABLE') unmatched.push(detail);
     return detail;
   };
 
@@ -466,10 +491,15 @@ export const compareThreeWayDocuments = ({
   );
 
   const anyGrnRejected = effectiveGrns.some((g) => norm(g.status) === 'rejected');
+  const anyGrnFailedPosting = effectiveGrns.some((g) => norm(g.inventory_posting_status) === 'failed');
   check(
     'goods_receipt_note',
-    effectiveGrns.length > 0 && !anyGrnRejected,
-    anyGrnRejected ? 'Selected GRN is REJECTED.' : 'GRN record not found.',
+    effectiveGrns.length > 0 && !anyGrnRejected && !anyGrnFailedPosting,
+    anyGrnRejected
+      ? 'Selected GRN is REJECTED.'
+      : anyGrnFailedPosting
+        ? 'GRN inventory posting has FAILED; goods cannot be verified as matched.'
+        : 'GRN record not found.',
     po?.po_number,
     effectiveGrns.map((g) => g.grn_number).filter(Boolean).join(', ') || null,
     invoice.invoice_number,
@@ -477,19 +507,57 @@ export const compareThreeWayDocuments = ({
     { pending: effectiveGrns.length === 0 },
   );
 
+  if (!String(invoice.invoice_number || '').trim()) {
+    check(
+      'invoice_number',
+      false,
+      'Vendor invoice number is missing and required for three-way matching.',
+      po?.po_number,
+      primaryGrn?.grn_number,
+      invoice.invoice_number || null,
+      deliveryChallan?.delivery_challan_number,
+    );
+  }
+
+  const rawInvoiceItems = asArray(invoice.line_items || invoice.items);
+  if (rawInvoiceItems.length === 0) {
+    check(
+      'item',
+      false,
+      'Vendor invoice contains no line items to compare against Purchase Order and GRN.',
+      asArray(po?.line_items || po?.items).length,
+      combinedGrnRawItems.length,
+      0,
+      deliveryChallan ? asArray(deliveryChallan.line_items || deliveryChallan.items).length : 'UNAVAILABLE',
+    );
+  }
+
   const dcCancelled = norm(deliveryChallan?.status) === 'cancelled';
-  check(
-    'delivery_challan',
-    Boolean(deliveryChallan?.id) && !dcCancelled,
-    dcCancelled
-      ? 'Selected Delivery Challan is cancelled.'
-      : 'Delivery Challan is required and no Delivery Challan record was found.',
-    po?.po_number,
-    primaryGrn?.grn_number,
-    invoice.invoice_number,
-    deliveryChallan?.delivery_challan_number,
-    { pending: !deliveryChallan?.id },
-  );
+  if (!deliveryChallan && options.allowWithoutDeliveryChallan) {
+    check(
+      'delivery_challan',
+      false,
+      'Delivery Challan unavailable (optional under current workflow; verified via PO and GRN).',
+      po?.po_number,
+      primaryGrn?.grn_number,
+      invoice.invoice_number,
+      'UNAVAILABLE',
+      { unavailable: true },
+    );
+  } else {
+    check(
+      'delivery_challan',
+      Boolean(deliveryChallan?.id) && !dcCancelled,
+      dcCancelled
+        ? 'Selected Delivery Challan is cancelled.'
+        : 'Delivery Challan is required and no Delivery Challan record was found.',
+      po?.po_number,
+      primaryGrn?.grn_number,
+      invoice.invoice_number,
+      deliveryChallan?.delivery_challan_number,
+      { pending: !deliveryChallan?.id },
+    );
+  }
 
   const poTotalPaise = toPaise(po?.amount);
   const invoiceTotalPaise = toPaise(invoice.invoice_total ?? invoice.amount);
@@ -775,6 +843,37 @@ export const compareThreeWayDocuments = ({
     }
   }
 
+  // Additional charges & header discount checks when present
+  const poOtherChargesVal = poTaxSummary.otherCharges ?? poTaxSummary.additionalCharges ?? poTaxSummary.other_charges ?? 0;
+  const invOtherChargesVal = invTaxSummary.otherCharges ?? invTaxSummary.additionalCharges ?? invTaxSummary.other_charges ?? 0;
+  if (toPaise(poOtherChargesVal) !== 0 || toPaise(invOtherChargesVal) !== 0) {
+    const expChargesPaise = Math.round(toPaise(poOtherChargesVal) * headerRatio);
+    const actChargesPaise = toPaise(invOtherChargesVal);
+    check(
+      'additional_charges',
+      samePaise(actChargesPaise, expChargesPaise),
+      'Invoice additional charges differ from Purchase Order charges.',
+      fromPaise(expChargesPaise),
+      null,
+      fromPaise(actChargesPaise),
+    );
+  }
+
+  const poDiscountVal = poTaxSummary.discount ?? poTaxSummary.totalDiscount ?? poTaxSummary.total_discount ?? 0;
+  const invDiscountVal = invTaxSummary.discount ?? invTaxSummary.totalDiscount ?? invTaxSummary.total_discount ?? 0;
+  if (toPaise(poDiscountVal) !== 0 || toPaise(invDiscountVal) !== 0) {
+    const expDiscPaise = Math.round(toPaise(poDiscountVal) * headerRatio);
+    const actDiscPaise = toPaise(invDiscountVal);
+    check(
+      'discount',
+      samePaise(actDiscPaise, expDiscPaise),
+      'Invoice discount differs from Purchase Order discount.',
+      fromPaise(expDiscPaise),
+      null,
+      fromPaise(actDiscPaise),
+    );
+  }
+
   const amountOk = isPartialInvoicing
     ? invoiceTotalPaise > 0 && invoiceTotalPaise <= poTotalPaise + 1
     : invoiceTotalPaise <= poTotalPaise + 1 && samePaise(invoiceTotalPaise, poTotalPaise);
@@ -790,9 +889,40 @@ export const compareThreeWayDocuments = ({
 
   // Never skip zero-value GRN or Delivery Challan totals when those documents exist!
   if (effectiveGrns.length > 0) {
+    const grnGstPaise = effectiveGrns.reduce((acc, g) => {
+    const headerGst = toPaise(g.gst_amount);
+    if (headerGst > 0) return acc + headerGst;
+    const itemsGst = asArray(g.line_items || g.items).reduce(
+      (sum, it) =>
+        sum +
+        toPaise(
+          it.gstAmount ??
+            it.gst_amount ??
+            it.taxAmount ??
+            it.tax_amount ??
+            (Number(it.cgst || 0) + Number(it.sgst || 0) + Number(it.igst || 0)),
+        ),
+      0,
+    );
+    return acc + itemsGst;
+  }, 0);
+    const invoiceSubtotalPaise = !isMissing(invTaxSummary.subtotal)
+      ? toPaise(invTaxSummary.subtotal)
+      : asArray(invoice.line_items || invoice.items).reduce(
+          (acc, it) =>
+            acc +
+            toPaise(
+              it.taxableAmount ??
+                it.taxable_amount ??
+                Number(it.quantity || 0) * Number(it.unitPrice ?? it.unit_price ?? 0),
+            ),
+          0,
+        );
+    const grnComparesPreTax = grnGstPaise === 0 && grnTotalPaise > 0 && invoiceSubtotalPaise > 0;
+    const comparedInvoicePaise = grnComparesPreTax ? invoiceSubtotalPaise : invoiceTotalPaise;
     const grnTotalOk = isPartialInvoicing
-      ? grnTotalPaise > 0 && invoiceTotalPaise <= grnTotalPaise + 1
-      : samePaise(invoiceTotalPaise, grnTotalPaise);
+      ? grnTotalPaise > 0 && comparedInvoicePaise <= grnTotalPaise + 1
+      : grnTotalPaise > 0 && samePaise(comparedInvoicePaise, grnTotalPaise);
     check(
       'grn_amount',
       grnTotalOk,
@@ -801,7 +931,7 @@ export const compareThreeWayDocuments = ({
         : 'Invoice amount differs from GRN amount.',
       fromPaise(poTotalPaise),
       fromPaise(grnTotalPaise),
-      fromPaise(invoiceTotalPaise),
+      fromPaise(comparedInvoicePaise),
     );
   }
 
@@ -828,6 +958,8 @@ export const compareThreeWayDocuments = ({
     'SUBMITTED',
     'PENDING_VERIFICATION',
     'UNDER_REVIEW',
+    'ON_HOLD',
+    'HOLD',
     'RETURNED_FOR_CORRECTION',
     'REJECTED',
     'CANCELLED',

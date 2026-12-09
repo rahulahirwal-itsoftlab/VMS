@@ -4,9 +4,15 @@ import invoiceRepository from '../invoices/invoice.repository.js';
 import approvalRepository from '../approvals/approval.repository.js';
 import notificationService from '../notifications/notification.service.js';
 import { providerRegistry } from './providers/payment-provider.factory.js';
+import {
+  assertValidTransactionReference,
+  assertNoDuplicateTransactionReference,
+  normalizeTransactionReference,
+} from './payment-utr.utils.js';
 import { ROLES } from '../../zodSchema/index.js';
 import { INVOICE_STATUS } from '../invoices/invoice.service.js';
 import prisma from '../../config/prisma.js';
+import { createAuditEntrySafely } from '../../utils/audit-helper.js';
 // Lazy-loaded to avoid circular dependency
 let _paymentApprovalService = null;
 const getPaymentApprovalService = async () => {
@@ -53,8 +59,8 @@ export const FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD = Number(
  * Rules:
  * - Currency non-INR -> FINANCE_HEAD
  * - Amount <= 10,000 INR -> TEAM_LEAD
- * - Amount < 100,000 INR -> MANAGER
- * - Amount >= 100,000 INR -> FINANCE_HEAD
+ * - Above 10,000 up to 1,00,000 INR -> MANAGER
+ * - Above 1,00,000 INR -> FINANCE_HEAD
  */
 export const getRequiredPaymentApprovalRole = (amount, currency = 'INR') => {
   if (String(currency || 'INR').toUpperCase() !== 'INR') {
@@ -63,7 +69,7 @@ export const getRequiredPaymentApprovalRole = (amount, currency = 'INR') => {
 
   const paymentAmount = Number(amount || 0);
   if (paymentAmount <= TEAM_LEAD_PAYMENT_APPROVAL_MAX) return ROLES.TEAM_LEAD;
-  if (paymentAmount < FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD) return ROLES.MANAGER;
+  if (paymentAmount <= FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD) return ROLES.MANAGER;
   return ROLES.FINANCE_HEAD;
 };
 
@@ -74,9 +80,9 @@ export const getPaymentApprovalBand = (amount, currency = 'INR') => {
   const role = getRequiredPaymentApprovalRole(amount, currency);
   if (role === ROLES.TEAM_LEAD) return `INR 0-${TEAM_LEAD_PAYMENT_APPROVAL_MAX.toLocaleString('en-IN')}`;
   if (role === ROLES.MANAGER)
-    return `INR ${(TEAM_LEAD_PAYMENT_APPROVAL_MAX + 1).toLocaleString('en-IN')}-${(FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD - 1).toLocaleString('en-IN')}`;
+    return `INR ${(TEAM_LEAD_PAYMENT_APPROVAL_MAX + 1).toLocaleString('en-IN')}-${FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD.toLocaleString('en-IN')}`;
   return String(currency || 'INR').toUpperCase() === 'INR'
-    ? `INR ${FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD.toLocaleString('en-IN')}+`
+    ? `Above INR ${FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD.toLocaleString('en-IN')}`
     : 'Non-INR Finance Head review';
 };
 
@@ -95,7 +101,7 @@ export const paymentWhereForApprovalRole = (role) => {
       currency: 'INR',
       amount: {
         gt: TEAM_LEAD_PAYMENT_APPROVAL_MAX,
-        lt: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
+        lte: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
       },
     };
   }
@@ -103,7 +109,7 @@ export const paymentWhereForApprovalRole = (role) => {
     return {
       OR: [
         { currency: { not: 'INR' } },
-        { amount: { gte: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD } },
+        { amount: { gt: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD } },
       ],
     };
   }
@@ -119,7 +125,7 @@ const decoratePayment = (payment) => {
   const currency = payment.currency || 'INR';
   const requiredRole = getRequiredPaymentApprovalRole(amount, currency);
   const priority =
-    requiredRole === ROLES.FINANCE_HEAD || amount >= FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD ? 'High' : 'Normal';
+    requiredRole === ROLES.FINANCE_HEAD || amount > FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD ? 'High' : 'Normal';
 
   const creatorName = payment.created_by
     ? `${payment.created_by.first_name || ''} ${payment.created_by.last_name || ''}`.trim() || payment.created_by.email
@@ -150,10 +156,19 @@ const decoratePayment = (payment) => {
     ? Number(payment.consolidatedRemainingAmount) 
     : (isInstallment ? sortedPoInsts.reduce((sum, i) => sum + Number(i.remaining_amount ?? i.amount ?? 0), 0) : Math.max(0, totalAmount - totalPaidAmount));
 
+  const grnNumber =
+    payment.three_way_match?.grn_snapshot?.grnNumber ||
+    payment.three_way_match?.grn_snapshot?.grn_number ||
+    payment.three_way_match?.grn?.grn_number ||
+    payment.invoice?.tax_summary?.grnNumber ||
+    payment.grnNumber ||
+    null;
+
   return {
     ...payment,
     paymentNumber: payment.payment_number,
     invoiceNumber: payment.invoice?.invoice_number || payment.invoice_number || null,
+    grnNumber, providerTransactionId: payment.provider_transaction_id || null,
     invoiceId: payment.invoice_id || null,
     purchaseOrderNumber: payment.purchase_order?.po_number || payment.po_number || null,
     vendorName: payment.vendor?.name || payment.vendor_name || null,
@@ -164,6 +179,10 @@ const decoratePayment = (payment) => {
     requestedById: payment.created_by_id,
     requestDate: payment.created_at,
     currentStatus: payment.status,
+    approvalStatus: payment.approval_status || payment.approvalStatus || 'PENDING',
+    invoicePaymentStatus: payment.invoicePaymentStatus || payment.payment_status || payment.invoice?.payment_status || 'UNPAID',
+    supportingProof: payment.payment_gateway_response?.supportingProof || null,
+    paymentDate: payment.payment_date || null,
     priority,
     requiredApprovalRole: requiredRole,
     approvalBand: getPaymentApprovalBand(amount, currency),
@@ -230,7 +249,7 @@ const assertRemarks = (remarks, action) => {
  * Strictly assert that the user role matches the required approval role for the payment amount.
  */
 const assertPaymentAssignedToRole = (payment, user) => {
-  if (user.role === ROLES.SUPER_ADMIN) {
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.FINANCE_HEAD) {
     return getRequiredPaymentApprovalRole(payment.amount, payment.currency);
   }
   const requiredRole = getRequiredPaymentApprovalRole(payment.amount, payment.currency);
@@ -455,7 +474,7 @@ class PaymentService {
         remainingInstallments: installmentPlan.remainingInstallmentCount,
 
         // GRN & DC Details
-        grnNumber: grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || 'GRN-VERIFIED',
+        grnNumber: grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || inv.tax_summary?.grnNumber || 'GRN-VERIFIED',
         grnDate: grnSnap?.receivedDate || directGrn?.received_date || null,
         deliveryChallanNumber: dcSnap?.deliveryChallanNumber || dcSnap?.delivery_challan_number || directDc?.delivery_challan_number || 'DC-VERIFIED',
         deliveryChallanDate: dcSnap?.deliveryDate || directDc?.delivery_date || null,
@@ -506,7 +525,7 @@ class PaymentService {
       throw new ApiError(403, 'You can only create payments for invoices created by you.');
     }
 
-    if ((inv.status || '').toUpperCase() !== INVOICE_STATUS.APPROVED) {
+    if (![INVOICE_STATUS.APPROVED, 'PARTIALLY_PAID', 'PENDING_PAYMENT'].includes((inv.status || '').toUpperCase())) {
       throw new ApiError(400, 'Payment can only be recorded for an approved invoice.');
     }
 
@@ -569,7 +588,7 @@ class PaymentService {
       totalInstallments: installmentPlan.installmentCount,
       paidInstallments: installmentPlan.paidInstallmentCount,
       remainingInstallments: installmentPlan.remainingInstallmentCount,
-      grnNumber: grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || 'GRN-VERIFIED',
+      grnNumber: grnSnap?.grnNumber || grnSnap?.grn_number || directGrn?.grn_number || inv.tax_summary?.grnNumber || 'GRN-VERIFIED',
       grnDate: grnSnap?.receivedDate || directGrn?.received_date || null,
       deliveryChallanNumber: dcSnap?.deliveryChallanNumber || dcSnap?.delivery_challan_number || directDc?.delivery_challan_number || 'DC-VERIFIED',
       deliveryChallanDate: dcSnap?.deliveryDate || directDc?.delivery_date || null,
@@ -606,10 +625,19 @@ class PaymentService {
               installments: { orderBy: { installment_number: 'asc' } },
             },
           },
+          three_way_matches: {
+            where: { status: 'MATCHED' },
+            orderBy: { created_at: 'desc' },
+            take: 1,
+          },
           payment_approvals: {
             where: { status: 'APPROVED' },
             orderBy: { approved_at: 'desc' },
             take: 1,
+          },
+          payments: {
+            where: { status: { in: ['PENDING', 'INITIATED', 'PROCESSING', 'SUCCESS', 'COMPLETED'] } },
+            select: { id: true, amount: true, status: true, installment_id: true },
           },
         },
       });
@@ -622,7 +650,7 @@ class PaymentService {
         throw new ApiError(403, 'You can only create payments for invoices created by you.');
       }
 
-      if ((invoice.status || '').toUpperCase() !== INVOICE_STATUS.APPROVED) {
+      if (![INVOICE_STATUS.APPROVED, 'PARTIALLY_PAID', 'PENDING_PAYMENT'].includes((invoice.status || '').toUpperCase())) {
         throw new ApiError(400, 'Payment can only be recorded for an approved invoice.');
       }
 
@@ -639,11 +667,16 @@ class PaymentService {
 
       const invoiceTotal = toMoney(invoice.invoice_total || invoice.amount || 0);
       const invoiceRemaining = toMoney(invoice.remaining_amount ?? Math.max(0, invoiceTotal - Number(invoice.paid_amount || 0)));
+      const activeAllocated = toMoney((invoice.payments || []).reduce((sum, p) => sum + Number(p.amount || 0), 0));
+      const availableRemaining = toMoney(Math.max(0, invoiceTotal - Math.max(Number(invoice.paid_amount || 0), activeAllocated)));
       if (invoice.payment_status === 'PAID' || invoiceRemaining <= 0.01) {
         throw new ApiError(400, 'This invoice has already been fully paid.');
       }
+      if (availableRemaining <= 0.01) {
+        throw new ApiError(400, 'A payment request already covers the remaining payable balance of this invoice.');
+      }
 
-      if (paymentAmount > invoiceRemaining + 0.01) {
+      if (paymentAmount > availableRemaining + 0.01) {
         throw new ApiError(400, 'Payment amount cannot exceed the invoice remaining amount.');
       }
 
@@ -692,6 +725,28 @@ class PaymentService {
       }
 
       const currency = payload.currency || invoice.currency || 'INR';
+      const executeImmediately =
+        [ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user.role) && payload.releaseImmediately !== false;
+      const initialPaymentStatus = executeImmediately ? PAYMENT_STATUS.SUCCESS : PAYMENT_STATUS.PENDING;
+      const matchedThreeWayId = invoice.three_way_matches?.[0]?.id || approvedApproval?.three_way_match_id || null;
+
+      if (targetInstallment) {
+        const existingPendingForInst = (invoice.payments || []).find(
+          (p) => p.installment_id === targetInstallment.id && ['PENDING', 'INITIATED', 'PROCESSING'].includes(p.status),
+        );
+        if (existingPendingForInst) {
+          throw new ApiError(400, `A pending payment request already exists for Installment #${targetInstallment.installment_number}.`);
+        }
+      }
+
+      const rawTxnRef = normalizeTransactionReference(
+        payload.referenceNo || payload.providerTransactionId || payload.referenceNumber,
+      );
+      let validatedTxnRef = rawTxnRef || null;
+      if (executeImmediately || rawTxnRef) {
+        validatedTxnRef = assertValidTransactionReference(rawTxnRef, payload.paymentMethod || 'NEFT');
+        await assertNoDuplicateTransactionReference(tx, validatedTxnRef);
+      }
 
       const payment = await tx.payment.create({
         data: {
@@ -699,17 +754,26 @@ class PaymentService {
           invoice_id: payload.invoiceId,
           vendor_id: invoice.vendor_id,
           purchase_order_id: invoice.purchase_order_id,
+          three_way_match_id: matchedThreeWayId,
           installment_id: targetInstallment ? targetInstallment.id : null,
           amount: paymentAmount,
           currency,
-          status: PAYMENT_STATUS.SUCCESS,
+          status: initialPaymentStatus,
+          approval_status: executeImmediately ? 'APPROVED' : 'PENDING',
+          approved_by_id: executeImmediately ? user.id : null,
+          approved_at: executeImmediately ? new Date() : null,
+          processed_by_id: executeImmediately ? user.id : null,
           payment_method: payload.paymentMethod || 'NEFT',
           payment_type: targetInstallment ? 'INSTALLMENT' : (payload.paymentType || 'FULL'),
           payment_provider: payload.paymentProvider || 'MANUAL',
-          provider_transaction_id: payload.referenceNo || payload.providerTransactionId || null,
+          provider_transaction_id: validatedTxnRef,
+          gateway_status: executeImmediately ? 'MANUAL_RECORDED' : 'NOT_VERIFIED',
+          response_message: executeImmediately
+            ? 'Manual settlement recorded (external bank/UPI transaction not automatically verified).'
+            : null,
           remarks: payload.remarks || payload.notes || '',
           due_date: payload.dueDate ? new Date(payload.dueDate) : (targetInstallment ? targetInstallment.due_date : null),
-          payment_date: new Date(),
+          payment_date: executeImmediately ? new Date() : null,
           created_by_id: user.id,
           updated_by_id: user.id,
         },
@@ -723,9 +787,11 @@ class PaymentService {
           amount: true,
           currency: true,
           status: true,
+          approval_status: true,
           payment_method: true,
           payment_type: true,
           payment_provider: true,
+          provider_transaction_id: true,
           remarks: true,
           due_date: true,
           payment_date: true,
@@ -736,43 +802,47 @@ class PaymentService {
         },
       });
 
-      let instStatus = 'PAID';
-      if (targetInstallment) {
-        const freshTarget = await tx.installment.findUnique({ where: { id: targetInstallment.id } });
-        const instNewPaid = toMoney(Number(freshTarget.paid_amount || 0) + paymentAmount);
-        const instNewRemaining = toMoney(Math.max(0, Number(freshTarget.amount || 0) - instNewPaid));
-        instStatus = instNewRemaining <= 0.01 ? 'PAID' : 'PARTIALLY_PAID';
+      let finalPaymentStatus = invoice.payment_status || 'UNPAID';
+      if (executeImmediately) {
+        let instStatus = 'PAID';
+        if (targetInstallment) {
+          const freshTarget = await tx.installment.findUnique({ where: { id: targetInstallment.id } });
+          const instNewPaid = toMoney(Number(freshTarget.paid_amount || 0) + paymentAmount);
+          const instNewRemaining = toMoney(Math.max(0, Number(freshTarget.amount || 0) - instNewPaid));
+          instStatus = instNewRemaining <= 0.01 ? 'PAID' : 'PARTIALLY_PAID';
 
-        await tx.installment.update({
-          where: { id: targetInstallment.id },
+          await tx.installment.update({
+            where: { id: targetInstallment.id },
+            data: {
+              paid_amount: instNewPaid,
+              remaining_amount: instNewRemaining,
+              status: instStatus,
+              paid_date: instStatus === 'PAID' ? new Date() : null,
+            },
+          });
+        }
+
+        const newPaidAmount = toMoney(Number(invoice.paid_amount || 0) + paymentAmount);
+        const newRemainingAmount = toMoney(Math.max(0, invoiceTotal - newPaidAmount));
+        const allInstsPaid = poPaymentType !== 'INSTALLMENT' || (await tx.installment.findMany({
+          where: { purchase_order_id: invoice.purchase_order_id },
+        })).every((inst) =>
+          inst.id === targetInstallment?.id ? instStatus === 'PAID' : (inst.status === 'PAID' || Number(inst.remaining_amount) <= 0.01)
+        );
+        finalPaymentStatus = newRemainingAmount <= 0.01 && allInstsPaid ? 'PAID' : 'PARTIALLY_PAID';
+
+        await tx.invoice.update({
+          where: { id: invoice.id },
           data: {
-            paid_amount: instNewPaid,
-            remaining_amount: instNewRemaining,
-            status: instStatus,
-            paid_date: instStatus === 'PAID' ? new Date() : null,
+            paid_amount: newPaidAmount,
+            remaining_amount: newRemainingAmount,
+            payment_status: finalPaymentStatus,
+            ...(finalPaymentStatus === 'PAID' && { status: INVOICE_STATUS.PAID }),
+            last_payment_date: new Date(),
+            last_payment_id: payment.id,
           },
         });
       }
-
-      const newPaidAmount = toMoney(Number(invoice.paid_amount || 0) + paymentAmount);
-      const newRemainingAmount = toMoney(Math.max(0, invoiceTotal - newPaidAmount));
-      const allInstsPaid = poPaymentType !== 'INSTALLMENT' || (await tx.installment.findMany({
-        where: { purchase_order_id: invoice.purchase_order_id },
-      })).every((inst) =>
-        inst.id === targetInstallment?.id ? instStatus === 'PAID' : (inst.status === 'PAID' || Number(inst.remaining_amount) <= 0.01)
-      );
-      const finalPaymentStatus = newRemainingAmount <= 0.01 && allInstsPaid ? 'PAID' : 'PARTIALLY_PAID';
-
-      await tx.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          paid_amount: newPaidAmount,
-          remaining_amount: newRemainingAmount,
-          payment_status: finalPaymentStatus,
-          last_payment_date: new Date(),
-          last_payment_id: payment.id,
-        },
-      });
 
       if (!approvedApproval.payment_id) {
         await tx.paymentApproval.update({
@@ -786,11 +856,15 @@ class PaymentService {
           payment_approval_id: approvedApproval.id,
           payment_id: payment.id,
           invoice_id: invoice.id,
-          action: targetInstallment ? `INSTALLMENT_${targetInstallment.installment_number}_PAID` : 'COMPLETED',
+          action: executeImmediately
+            ? (targetInstallment ? `INSTALLMENT_${targetInstallment.installment_number}_PAID` : 'COMPLETED')
+            : 'PAYMENT_REQUEST_CREATED',
           previous_status: 'APPROVED',
-          new_status: 'APPROVED',
+          new_status: executeImmediately ? 'APPROVED' : 'PENDING_RELEASE',
           performed_by_id: user.id,
-          remarks: `Payment ${payment.payment_number} created for ${currency} ${paymentAmount} against ${targetInstallment ? `Installment #${targetInstallment.installment_number}` : 'Invoice'}. Invoice payment status: ${finalPaymentStatus}.`,
+          remarks: executeImmediately
+            ? `Payment ${payment.payment_number} recorded for ${currency} ${paymentAmount}. Invoice payment status: ${finalPaymentStatus}.`
+            : `Payment request ${payment.payment_number} created for ${currency} ${paymentAmount} against ${targetInstallment ? `Installment #${targetInstallment.installment_number}` : 'Invoice'}. Awaiting Finance release.`,
         },
       });
 
@@ -801,9 +875,25 @@ class PaymentService {
             entity_id: payment.id,
             action: 'created',
             from_status: null,
-            to_status: PAYMENT_STATUS.SUCCESS,
+            to_status: initialPaymentStatus,
             performed_by_id: user.id,
-            remarks: `Payment recorded. Status: ${PAYMENT_STATUS.SUCCESS}`,
+            remarks: executeImmediately
+              ? `Payment recorded. Status: ${PAYMENT_STATUS.SUCCESS}`
+              : `Payment request created and awaiting Finance approval/release. Status: ${PAYMENT_STATUS.PENDING}`,
+            new_value: {
+              paymentId: payment.id,
+              paymentNumber: payment.payment_number,
+              referenceNumber: payment.payment_number,
+              transactionReference: payment.provider_transaction_id || null,
+              invoiceId: invoice.id,
+              invoiceNumber: invoice.invoice_number,
+              poNumber: invoice.purchase_order?.po_number || null,
+              grnNumber: invoice.tax_summary?.grnNumber || null,
+              vendorName: invoice.vendor?.name || null,
+              amount: paymentAmount,
+              currency,
+              status: initialPaymentStatus,
+            },
           },
         }),
         tx.approvalLog.create({
@@ -812,12 +902,41 @@ class PaymentService {
             entity_id: payment.id,
             action: 'created',
             from_status: null,
-            to_status: PAYMENT_STATUS.SUCCESS,
+            to_status: initialPaymentStatus,
             performed_by_id: user.id,
-            remarks: `Payment recorded. Status: ${PAYMENT_STATUS.SUCCESS}`,
+            remarks: executeImmediately
+              ? `Payment recorded. Status: ${PAYMENT_STATUS.SUCCESS}`
+              : `Payment request created. Status: ${PAYMENT_STATUS.PENDING}`,
           },
         }),
       ]);
+
+      if (executeImmediately) {
+        if (invoice.created_by_id) {
+          notificationService
+            .createNotification(
+              invoice.created_by_id,
+              'payment_completed',
+              'Payment Processed',
+              `Payment ${payment.payment_number} (${currency} ${paymentAmount}) for Invoice ${invoice.invoice_number} has been processed.`,
+              'payment',
+              payment.id,
+            )
+            .catch(() => {});
+        }
+      } else {
+        notificationService
+          .createNotificationsForRole(
+            ROLES.FINANCE_HEAD,
+            'payment_created',
+            'Payment Request Pending Release',
+            `Payment request ${payment.payment_number} for Invoice ${invoice.invoice_number} (${currency} ${paymentAmount}) is awaiting Finance release.`,
+            'payment',
+            payment.id,
+            user.id,
+          )
+          .catch(() => {});
+      }
 
       return payment;
     }, { isolationLevel: 'Serializable' });
@@ -938,7 +1057,12 @@ class PaymentService {
     const conditions = [];
 
     if (user.role === ROLES.CASE_MANAGER) {
-      conditions.push({ created_by_id: user.id });
+      conditions.push({
+        OR: [
+          { created_by_id: user.id },
+          { invoice: { created_by_id: user.id } },
+        ],
+      });
     }
 
     if (query.status) {
@@ -1053,8 +1177,18 @@ class PaymentService {
       throw new ApiError(404, 'Payment not found.');
     }
 
+    if (payment.approval_status === 'APPROVED') {
+      throw new ApiError(
+        400,
+        `Payment ${payment.payment_number} is already approved (approval status: APPROVED, payment status: ${payment.status}). Proceed with Process / Release Payment instead of approving again.`,
+      );
+    }
+
     if (payment.status !== PAYMENT_STATUS.PENDING) {
-      throw new ApiError(400, 'Only pending payment requests can be approved.');
+      throw new ApiError(
+        400,
+        `Only PENDING payment requests can be approved (current status: ${payment.status}, approval status: ${payment.approval_status || 'N/A'}).`,
+      );
     }
 
     if (![ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user.role)) {
@@ -1064,21 +1198,60 @@ class PaymentService {
     assertPaymentAssignedToRole(payment, user);
     assertVendorBankReadyForPayment(payment.vendor);
 
+    // Verify actual payment amount and linked invoice state before approval
+    const paymentAmount = Number(payment.amount || 0);
+    if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
+      throw new ApiError(400, `Invalid payment amount (${payment.amount}). Amount must be greater than 0.`);
+    }
+
+    const invoice = payment.invoice;
+    if (!invoice || invoice.deleted_at) {
+      throw new ApiError(404, 'Linked invoice for this payment request was not found.');
+    }
+    if (['CANCELLED', 'REJECTED'].includes(String(invoice.status || '').toUpperCase())) {
+      throw new ApiError(400, `Cannot approve payment: linked invoice ${invoice.invoice_number} is ${invoice.status}.`);
+    }
+    if ((invoice.three_way_match_status || '').toUpperCase() !== THREE_WAY_MATCH_STATUS.MATCHED) {
+      throw new ApiError(400, `Cannot approve payment: Three-Way Matching status is ${invoice.three_way_match_status || 'UNMATCHED'}.`);
+    }
+    if (invoice.payment_status === 'PAID') {
+      throw new ApiError(400, `Invoice ${invoice.invoice_number} is already marked PAID.`);
+    }
+    const invoiceTotal = toMoney(invoice.invoice_total || invoice.amount || 0);
+    const remainingBalance = toMoney(invoice.remaining_amount ?? Math.max(0, invoiceTotal - Number(invoice.paid_amount || 0)));
+    if (paymentAmount > remainingBalance + 0.01) {
+      throw new ApiError(
+        400,
+        `Payment amount (${payment.currency || 'INR'} ${paymentAmount.toLocaleString('en-IN')}) exceeds remaining invoice balance (${payment.currency || 'INR'} ${remainingBalance.toLocaleString('en-IN')}).`,
+      );
+    }
+
+    // Validate Transaction Reference / UTR dynamically according to payment method & uniqueness
+    const rawTxnRef =
+      normalizeTransactionReference(referenceNo) ||
+      normalizeTransactionReference(payment.provider_transaction_id);
+    const effectiveTxnRef = assertValidTransactionReference(rawTxnRef, payment.payment_method || 'NEFT');
+    await assertNoDuplicateTransactionReference(prisma, effectiveTxnRef, id);
+
+    const now = new Date();
     const updatedPayment = await paymentRepository.transaction(async (tx) => {
+      await assertNoDuplicateTransactionReference(tx, effectiveTxnRef, id);
+
       const updated = await tx.payment.update({
         where: { id },
         data: {
           status: PAYMENT_STATUS.INITIATED,
+          approval_status: 'APPROVED',
           approved_by_id: user.id,
-          approved_at: new Date(),
-          processed_by_id: user.id,
+          approved_at: now,
           remarks: remarks.trim(),
-          provider_transaction_id: referenceNo?.trim() || null,
+          provider_transaction_id: effectiveTxnRef,
+          gateway_status: 'NOT_VERIFIED',
+          response_message: 'Payment request approved with UTR reference recorded. External bank/UPI transaction has not been automatically verified; execute settlement to finalize.',
           updated_by_id: user.id,
         },
       });
 
-      // Write to both AuditLog and ApprovalLog
       await Promise.all([
         tx.auditLog.create({
           data: {
@@ -1089,6 +1262,20 @@ class PaymentService {
             to_status: PAYMENT_STATUS.INITIATED,
             performed_by_id: user.id,
             remarks: remarks.trim(),
+            new_value: {
+              paymentId: id,
+              paymentNumber: payment.payment_number,
+              referenceNumber: effectiveTxnRef,
+              invoiceId: payment.invoice_id,
+              invoiceNumber: invoice.invoice_number || null,
+              poNumber: payment.purchase_order?.po_number || null,
+              vendorName: payment.vendor?.name || null,
+              paymentMethod: payment.payment_method,
+              amount: paymentAmount,
+              currency: payment.currency || 'INR',
+              status: PAYMENT_STATUS.INITIATED,
+              gatewayStatus: 'NOT_VERIFIED',
+            },
           },
         }),
         tx.approvalLog.create({
@@ -1110,10 +1297,384 @@ class PaymentService {
       return decoratePayment(updated);
     });
 
-    // Asynchronously process gateway transaction after database commit
-    this.processGatewayPayment(id).catch(console.error);
+    const fresh = await paymentRepository.findById(id);
+    return fresh ? decoratePayment(fresh) : updatedPayment;
+  }
 
-    return updatedPayment;
+  /**
+   * Execute / finalize settlement for an already-approved payment (separate from approval).
+   */
+  async executePayment(id, user, payload = {}, uploadedFile = null) {
+    if (![ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(user.role)) {
+      throw new ApiError(403, 'Only Finance Head or Super Admin can execute payment settlement.');
+    }
+
+    const payment = await paymentRepository.findById(id);
+    if (!payment) {
+      throw new ApiError(404, 'Payment not found.');
+    }
+
+    if (payment.status !== PAYMENT_STATUS.INITIATED || payment.approval_status !== 'APPROVED') {
+      throw new ApiError(
+        400,
+        `Payment must be approved and INITIATED before processing settlement. Current payment status: ${payment.status}, approval status: ${payment.approval_status || 'PENDING'}.`,
+      );
+    }
+
+    assertVendorBankReadyForPayment(payment.vendor);
+
+    const invoice = payment.invoice;
+    if (!invoice || invoice.deleted_at) {
+      throw new ApiError(404, 'Linked invoice not found.');
+    }
+    if (['CANCELLED', 'REJECTED'].includes(String(invoice.status || '').toUpperCase())) {
+      throw new ApiError(400, `Cannot process payment: linked invoice ${invoice.invoice_number} is ${invoice.status}.`);
+    }
+
+    const invoiceTotal = toMoney(invoice.invoice_total || invoice.amount || 0);
+    const invoicePaid = toMoney(invoice.paid_amount || 0);
+    const remainingBalance = toMoney(invoice.remaining_amount ?? Math.max(0, invoiceTotal - invoicePaid));
+    if (invoice.payment_status === 'PAID' || remainingBalance <= 0.01) {
+      throw new ApiError(400, `Invoice ${invoice.invoice_number} is already marked PAID with zero remaining balance.`);
+    }
+
+    const recordedAmount =
+      payload.amount !== undefined && payload.amount !== null && payload.amount !== ''
+        ? toMoney(payload.amount)
+        : toMoney(payment.amount || 0);
+    if (!Number.isFinite(recordedAmount) || recordedAmount <= 0) {
+      throw new ApiError(400, `Invalid payment amount (${recordedAmount}). Amount must be greater than 0.`);
+    }
+    if (recordedAmount > remainingBalance + 0.01) {
+      throw new ApiError(
+        400,
+        `Recorded payment amount (${payment.currency || 'INR'} ${recordedAmount.toLocaleString('en-IN')}) exceeds remaining payable balance (${payment.currency || 'INR'} ${remainingBalance.toLocaleString('en-IN')}).`,
+      );
+    }
+
+    if (payment.installment_id && payment.installment) {
+      const instRemaining = toMoney(
+        payment.installment.remaining_amount ??
+        Math.max(0, Number(payment.installment.amount || 0) - Number(payment.installment.paid_amount || 0)),
+      );
+      if (recordedAmount > instRemaining + 0.01) {
+        throw new ApiError(
+          400,
+          `Recorded payment amount (${payment.currency || 'INR'} ${recordedAmount.toLocaleString('en-IN')}) exceeds Installment #${payment.installment.installment_number} remaining balance (${payment.currency || 'INR'} ${instRemaining.toLocaleString('en-IN')}).`,
+        );
+      }
+    }
+
+    const outcome = String(payload.outcome || 'SUCCESS').toUpperCase();
+    const resolvedPaymentDate = payload.paymentDate ? new Date(payload.paymentDate) : new Date();
+    if (Number.isNaN(resolvedPaymentDate.getTime())) {
+      throw new ApiError(400, 'Invalid payment date provided.');
+    }
+    if (resolvedPaymentDate.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+      throw new ApiError(400, 'Payment date cannot be in the future.');
+    }
+
+    const rawTxnRef =
+      normalizeTransactionReference(payload.referenceNo || payload.referenceNumber) ||
+      normalizeTransactionReference(payment.provider_transaction_id);
+
+    const supportingProof = uploadedFile
+      ? {
+          fileName: uploadedFile.originalname || uploadedFile.filename,
+          url: `/uploads/payment-proofs/${uploadedFile.filename}`,
+          mimeType: uploadedFile.mimetype,
+          size: uploadedFile.size,
+          referenceNote: payload.proofReference?.trim() || null,
+          uploadedById: user.id,
+          uploadedAt: new Date().toISOString(),
+        }
+      : (payload.proofUrl?.trim() || payload.proofReference?.trim()
+          ? {
+              fileName: payload.proofReference?.trim() || 'Supporting Reference',
+              url: payload.proofUrl?.trim() || null,
+              referenceNote: payload.proofReference?.trim() || null,
+              uploadedById: user.id,
+              uploadedAt: new Date().toISOString(),
+            }
+          : (payment.payment_gateway_response?.supportingProof || null));
+
+    const mergedRemarks = [payment.remarks, payload.remarks?.trim() ? `Settlement: ${payload.remarks.trim()}` : null]
+      .filter(Boolean)
+      .join(' | ') || null;
+
+    if (outcome === 'FAILED') {
+      assertRemarks(payload.remarks, 'record failure for');
+      if (rawTxnRef) {
+        assertValidTransactionReference(rawTxnRef, payment.payment_method || 'NEFT');
+      }
+
+      await paymentRepository.transaction(
+        async (tx) => {
+          const claim = await tx.payment.updateMany({
+            where: { id, status: PAYMENT_STATUS.INITIATED, approval_status: 'APPROVED' },
+            data: { status: PAYMENT_STATUS.PROCESSING, updated_by_id: user.id },
+          });
+          if (claim.count === 0) {
+            throw new ApiError(409, 'Payment is already being processed or is no longer awaiting settlement.');
+          }
+
+          await tx.payment.update({
+            where: { id },
+            data: {
+              status: PAYMENT_STATUS.FAILED,
+              processed_by_id: user.id,
+              updated_by_id: user.id,
+              gateway_status: 'FAILED',
+              response_message: `Transaction marked FAILED: ${payload.remarks.trim()}`,
+              remarks: mergedRemarks,
+              payment_date: null,
+              payment_gateway_response: {
+                ...(payment.payment_gateway_response || {}),
+                outcome: 'FAILED',
+                failureReason: payload.remarks.trim(),
+                supportingProof,
+                recordedById: user.id,
+                recordedAt: new Date().toISOString(),
+              },
+            },
+          });
+
+          const nextInvPaymentStatus = invoicePaid > 0 ? 'PARTIALLY_PAID' : 'PAYMENT_FAILED';
+          await tx.invoice.update({
+            where: { id: invoice.id },
+            data: { payment_status: nextInvPaymentStatus },
+          });
+
+          await Promise.all([
+            tx.auditLog.create({
+              data: {
+                entity_type: 'payment',
+                entity_id: id,
+                action: 'payment_failed',
+                from_status: PAYMENT_STATUS.INITIATED,
+                to_status: PAYMENT_STATUS.FAILED,
+                performed_by_id: user.id,
+                remarks: payload.remarks.trim(),
+                new_value: {
+                  paymentId: id,
+                  paymentNumber: payment.payment_number,
+                  invoiceId: invoice.id,
+                  invoiceNumber: invoice.invoice_number,
+                  amount: recordedAmount,
+                  status: PAYMENT_STATUS.FAILED,
+                  approvalStatus: 'APPROVED',
+                  referenceNumber: rawTxnRef || null,
+                  supportingProof,
+                },
+              },
+            }),
+            tx.approvalLog.create({
+              data: {
+                entity_type: 'payment',
+                entity_id: id,
+                action: 'payment_failed',
+                from_status: PAYMENT_STATUS.INITIATED,
+                to_status: PAYMENT_STATUS.FAILED,
+                performed_by_id: user.id,
+                remarks: payload.remarks.trim(),
+              },
+            }),
+          ]);
+        },
+        { isolationLevel: 'Serializable' },
+      );
+
+      const actorName = `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.role;
+      const failedFresh = await paymentRepository.findById(id);
+      notificationService.notifyPaymentStatusChange(failedFresh, PAYMENT_STATUS.FAILED, actorName, payload.remarks).catch(() => {});
+      return decoratePayment(failedFresh);
+    }
+
+    if (payload.confirmed === false || payload.confirmed === 'false') {
+      throw new ApiError(400, 'Explicit payment confirmation is required before marking a payment as PAID.');
+    }
+
+    const effectiveTxnRef = assertValidTransactionReference(rawTxnRef, payment.payment_method || 'NEFT');
+    await assertNoDuplicateTransactionReference(prisma, effectiveTxnRef, id);
+
+    if ((payment.payment_provider || 'MANUAL').toUpperCase() !== 'MANUAL') {
+      await prisma.payment.update({
+        where: { id },
+        data: {
+          amount: recordedAmount,
+          provider_transaction_id: effectiveTxnRef,
+          processed_by_id: user.id,
+          updated_by_id: user.id,
+          payment_date: resolvedPaymentDate,
+          ...(supportingProof && {
+            payment_gateway_response: {
+              ...(payment.payment_gateway_response || {}),
+              supportingProof,
+            },
+          }),
+          ...(mergedRemarks && { remarks: mergedRemarks }),
+        },
+      });
+      await this.processGatewayPayment(id, null, { paymentDate: resolvedPaymentDate });
+      const fresh = await paymentRepository.findById(id);
+      return decoratePayment(fresh);
+    }
+
+    // Manual / External UPI & Bank Settlement in one Serializable atomic transaction
+    const settledPayment = await paymentRepository.transaction(
+      async (tx) => {
+        const claim = await tx.payment.updateMany({
+          where: { id, status: PAYMENT_STATUS.INITIATED, approval_status: 'APPROVED' },
+          data: { status: PAYMENT_STATUS.PROCESSING, updated_by_id: user.id },
+        });
+        if (claim.count === 0) {
+          throw new ApiError(409, 'Duplicate payment execution blocked: payment is already processed or in progress.');
+        }
+
+        await assertNoDuplicateTransactionReference(tx, effectiveTxnRef, id);
+
+        const gatewayPayload = {
+          ...(payment.payment_gateway_response || {}),
+          provider: 'MANUAL',
+          gatewayStatus: 'MANUAL_RECORDED',
+          transactionReference: effectiveTxnRef,
+          recordedAmount,
+          recordedPaymentDate: resolvedPaymentDate.toISOString(),
+          supportingProof,
+          confirmedById: user.id,
+          confirmedAt: new Date().toISOString(),
+        };
+
+        const updatedPayment = await tx.payment.update({
+          where: { id },
+          data: {
+            status: PAYMENT_STATUS.SUCCESS,
+            amount: recordedAmount,
+            provider_transaction_id: effectiveTxnRef,
+            processed_by_id: user.id,
+            updated_by_id: user.id,
+            gateway_status: 'MANUAL_RECORDED',
+            response_message: `Settlement recorded manually against UTR/Ref ${effectiveTxnRef}. External bank/UPI verification is not automated.`,
+            payment_date: resolvedPaymentDate,
+            payment_gateway_response: gatewayPayload,
+            ...(mergedRemarks && { remarks: mergedRemarks }),
+          },
+        });
+
+        let instStatus = 'PAID';
+        if (payment.installment_id) {
+          const freshInst = await tx.installment.findUnique({ where: { id: payment.installment_id } });
+          if (freshInst) {
+            const instNewPaid = toMoney(Number(freshInst.paid_amount || 0) + recordedAmount);
+            const instNewRemaining = toMoney(Math.max(0, Number(freshInst.amount || 0) - instNewPaid));
+            instStatus = instNewRemaining <= 0.01 ? 'PAID' : 'PARTIALLY_PAID';
+            await tx.installment.update({
+              where: { id: payment.installment_id },
+              data: {
+                paid_amount: instNewPaid,
+                remaining_amount: instNewRemaining,
+                status: instStatus,
+                paid_date: instStatus === 'PAID' ? resolvedPaymentDate : freshInst.paid_date,
+              },
+            });
+          }
+        }
+
+        const successfulPayments = await tx.payment.findMany({
+          where: { invoice_id: invoice.id, status: PAYMENT_STATUS.SUCCESS },
+          select: { id: true, amount: true },
+        });
+        const totalPaid = toMoney(successfulPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0));
+        const newRemaining = toMoney(Math.max(0, invoiceTotal - totalPaid));
+        const poPaymentType = invoice.purchase_order?.payment_type || 'ONE_TIME';
+        const allInstsPaid =
+          poPaymentType !== 'INSTALLMENT' ||
+          (await tx.installment.findMany({ where: { purchase_order_id: invoice.purchase_order_id } })).every((inst) =>
+            inst.id === payment.installment_id
+              ? instStatus === 'PAID'
+              : (inst.status === 'PAID' || Number(inst.remaining_amount) <= 0.01),
+          );
+
+        const nextInvoicePaymentStatus =
+          newRemaining <= 0.01 && totalPaid > 0 && allInstsPaid
+            ? 'PAID'
+            : (totalPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+
+        await tx.invoice.update({
+          where: { id: invoice.id },
+          data: {
+            paid_amount: totalPaid,
+            remaining_amount: newRemaining,
+            payment_status: nextInvoicePaymentStatus,
+            ...(nextInvoicePaymentStatus === 'PAID' && { status: INVOICE_STATUS.PAID }),
+            last_payment_date: resolvedPaymentDate,
+            last_payment_id: id,
+          },
+        });
+
+        await Promise.all([
+          tx.auditLog.create({
+            data: {
+              entity_type: 'payment',
+              entity_id: id,
+              action: 'success',
+              from_status: PAYMENT_STATUS.INITIATED,
+              to_status: PAYMENT_STATUS.SUCCESS,
+              performed_by_id: user.id,
+              remarks: payload.remarks?.trim() || `Payment settlement recorded (UTR: ${effectiveTxnRef}). Invoice status: ${nextInvoicePaymentStatus}.`,
+              new_value: {
+                paymentId: id,
+                paymentNumber: payment.payment_number,
+                referenceNumber: effectiveTxnRef,
+                invoiceId: invoice.id,
+                invoiceNumber: invoice.invoice_number,
+                poNumber: invoice.purchase_order?.po_number || null,
+                vendorName: payment.vendor?.name || null,
+                amount: recordedAmount,
+                paymentDate: resolvedPaymentDate.toISOString(),
+                gatewayStatus: 'MANUAL_RECORDED',
+                invoicePaymentStatus: nextInvoicePaymentStatus,
+                invoicePaidAmount: totalPaid,
+                invoiceRemainingAmount: newRemaining,
+                supportingProof,
+                status: PAYMENT_STATUS.SUCCESS,
+              },
+            },
+          }),
+          tx.approvalLog.create({
+            data: {
+              entity_type: 'payment',
+              entity_id: id,
+              action: 'executed',
+              from_status: PAYMENT_STATUS.INITIATED,
+              to_status: PAYMENT_STATUS.SUCCESS,
+              performed_by_id: user.id,
+              remarks: payload.remarks?.trim() || `Settled INR ${recordedAmount} (UTR: ${effectiveTxnRef})`,
+            },
+          }),
+        ]);
+
+        const notifyTargets = new Set([payment.created_by_id, invoice.created_by_id].filter(Boolean));
+        for (const uid of notifyTargets) {
+          notificationService
+            .createNotification(
+              uid,
+              'payment_completed',
+              'Payment Settled',
+              `Payment ${payment.payment_number} for ${invoice.invoice_number} (${payment.currency} ${recordedAmount}) has been recorded as settled. UTR: ${effectiveTxnRef}.`,
+              'payment',
+              id,
+            )
+            .catch(() => {});
+        }
+
+        return updatedPayment;
+      },
+      { isolationLevel: 'Serializable' },
+    );
+
+    const fresh = await paymentRepository.findById(settledPayment.id);
+    return decoratePayment(fresh || settledPayment);
   }
 
   /**
@@ -1394,6 +1955,10 @@ class PaymentService {
    * Retry a failed payment.
    */
   async retryPayment(id, user) {
+    if (![ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN, ROLES.MANAGER, ROLES.TEAM_LEAD].includes(user.role)) {
+      throw new ApiError(403, 'Unauthorized to retry payment.');
+    }
+
     const payment = await paymentRepository.findById(id);
     if (!payment) {
       throw new ApiError(404, 'Payment not found.');
@@ -1408,37 +1973,52 @@ class PaymentService {
         where: { id },
         data: {
           status: PAYMENT_STATUS.INITIATED,
-          gateway_status: null,
-          response_message: 'Retrying payment...',
-          provider_transaction_id: null,
+          gateway_status: 'NOT_VERIFIED',
+          response_message: 'Payment retry queued. Process / Release Payment with verified UTR and confirmation.',
           gateway_reference: null,
           updated_by_id: user.id,
         },
       });
 
-      await tx.auditLog.create({
-        data: {
-          entity_type: 'payment',
-          entity_id: id,
-          action: 'retried',
-          from_status: PAYMENT_STATUS.FAILED,
-          to_status: PAYMENT_STATUS.INITIATED,
-          performed_by_id: user.id,
-          remarks: 'Payment retry initiated.',
-        },
-      });
+      await Promise.all([
+        tx.auditLog.create({
+          data: {
+            entity_type: 'payment',
+            entity_id: id,
+            action: 'retried',
+            from_status: PAYMENT_STATUS.FAILED,
+            to_status: PAYMENT_STATUS.INITIATED,
+            performed_by_id: user.id,
+            remarks: 'Failed payment reopened for settlement processing.',
+          },
+        }),
+        tx.approvalLog.create({
+          data: {
+            entity_type: 'payment',
+            entity_id: id,
+            action: 'retried',
+            from_status: PAYMENT_STATUS.FAILED,
+            to_status: PAYMENT_STATUS.INITIATED,
+            performed_by_id: user.id,
+            remarks: 'Failed payment reopened for settlement processing.',
+          },
+        }),
+      ]);
 
       return updated;
     });
 
-    this.processGatewayPayment(id).catch(console.error);
-    return decoratePayment(updatedPayment);
+    if ((payment.payment_provider || 'MANUAL').toUpperCase() !== 'MANUAL') {
+      this.processGatewayPayment(id).catch(console.error);
+    }
+    const fresh = await paymentRepository.findById(updatedPayment.id);
+    return decoratePayment(fresh || updatedPayment);
   }
 
   /**
    * Background payment provider execution logic.
    */
-  async processGatewayPayment(paymentId, paymentObj = null) {
+  async processGatewayPayment(paymentId, paymentObj = null, options = {}) {
     const payment = paymentObj || (await paymentRepository.findById(paymentId));
     if (!payment) return;
     if (payment.status !== PAYMENT_STATUS.INITIATED) return;
@@ -1461,70 +2041,127 @@ class PaymentService {
 
         const finalStatus = statusMap[gatewayResponse.status] || PAYMENT_STATUS.FAILED;
 
+        const resolvedTxnRef = payment.provider_transaction_id || gatewayResponse.transactionId || null;
+        const resolvedGatewayStatus = gatewayResponse.gatewayStatus || gatewayResponse.status;
+        const resolvedDate = options.paymentDate || payment.payment_date || new Date();
         const updatedPayment = await tx.payment.update({
           where: { id: paymentId },
           data: {
             status: finalStatus,
-            provider_transaction_id: gatewayResponse.transactionId,
+            provider_transaction_id: resolvedTxnRef,
             gateway_reference: gatewayResponse.gatewayReference,
             payment_gateway_response: gatewayResponse.response,
-            gateway_status: gatewayResponse.status,
+            gateway_status: resolvedGatewayStatus,
             response_message: gatewayResponse.message,
-            payment_date: finalStatus === PAYMENT_STATUS.SUCCESS ? new Date() : null,
+            payment_date: finalStatus === PAYMENT_STATUS.SUCCESS ? resolvedDate : null,
           },
         });
+
+        const invoice = payment.invoice_id
+          ? await tx.invoice.findUnique({
+              where: { id: payment.invoice_id },
+              include: { purchase_order: true, vendor: true },
+            })
+          : null;
+
+        let instStatus = 'PAID';
+        if (finalStatus === PAYMENT_STATUS.SUCCESS && payment.installment_id) {
+          const freshInst = await tx.installment.findUnique({ where: { id: payment.installment_id } });
+          if (freshInst) {
+            const instNewPaid = toMoney(Number(freshInst.paid_amount || 0) + Number(payment.amount || 0));
+            const instNewRemaining = toMoney(Math.max(0, Number(freshInst.amount || 0) - instNewPaid));
+            instStatus = instNewRemaining <= 0.01 ? 'PAID' : 'PARTIALLY_PAID';
+            await tx.installment.update({
+              where: { id: payment.installment_id },
+              data: {
+                paid_amount: instNewPaid,
+                remaining_amount: instNewRemaining,
+                status: instStatus,
+                paid_date: instStatus === 'PAID' ? new Date() : null,
+              },
+            });
+          }
+        }
+
+        let paymentStatus = 'UNPAID';
+        if (invoice) {
+          const successfulPayments = await tx.payment.findMany({
+            where: { invoice_id: payment.invoice_id, status: PAYMENT_STATUS.SUCCESS },
+          });
+
+          const totalPaid = toMoney(successfulPayments.reduce((sum, p) => sum + Number(p.amount), 0));
+          const invoiceTotal = Number(invoice.invoice_total || invoice.amount || 0);
+          const remainingAmount = toMoney(Math.max(0, invoiceTotal - totalPaid));
+          const poPaymentType = invoice.purchase_order?.payment_type || 'ONE_TIME';
+          const allInstsPaid = poPaymentType !== 'INSTALLMENT' || (await tx.installment.findMany({
+            where: { purchase_order_id: invoice.purchase_order_id },
+          })).every((inst) =>
+            inst.id === payment.installment_id ? instStatus === 'PAID' : (inst.status === 'PAID' || Number(inst.remaining_amount) <= 0.01)
+          );
+
+          if (remainingAmount <= 0.01 && totalPaid > 0 && allInstsPaid) {
+            paymentStatus = 'PAID';
+          } else if (totalPaid > 0) {
+            paymentStatus = 'PARTIALLY_PAID';
+          } else if (finalStatus === PAYMENT_STATUS.FAILED && Number(invoice.paid_amount) === 0) {
+            paymentStatus = 'PAYMENT_FAILED';
+          } else {
+            paymentStatus = invoice.payment_status;
+          }
+
+          await tx.invoice.update({
+            where: { id: payment.invoice_id },
+            data: {
+              paid_amount: totalPaid,
+              remaining_amount: remainingAmount,
+              payment_status: paymentStatus,
+              ...(paymentStatus === 'PAID' && { status: INVOICE_STATUS.PAID }),
+              last_payment_date: finalStatus === PAYMENT_STATUS.SUCCESS ? new Date() : invoice.last_payment_date,
+              last_payment_id: finalStatus === PAYMENT_STATUS.SUCCESS ? paymentId : invoice.last_payment_id,
+            },
+          });
+        } else if (finalStatus === PAYMENT_STATUS.FAILED) {
+          paymentStatus = 'PAYMENT_FAILED';
+        }
 
         await tx.auditLog.create({
           data: {
             entity_type: 'payment',
             entity_id: paymentId,
-            action: finalStatus.toLowerCase(),
+            action: finalStatus === PAYMENT_STATUS.FAILED ? 'payment_failed' : finalStatus.toLowerCase(),
             from_status: PAYMENT_STATUS.PROCESSING,
             to_status: finalStatus,
-            remarks: `Gateway execution completed. Response: ${gatewayResponse.message}`,
+            performed_by_id: payment.processed_by_id || payment.approved_by_id || payment.created_by_id || null,
+            remarks: `Payment processing completed (${gatewayResponse.message}). Invoice status: ${paymentStatus}.`,
+            new_value: {
+              paymentId,
+              paymentNumber: payment.payment_number || null,
+              referenceNumber: resolvedTxnRef || payment.payment_number || paymentId,
+              invoiceId: payment.invoice_id || null,
+              invoiceNumber: invoice?.invoice_number || null,
+              poNumber: invoice?.purchase_order?.po_number || null,
+              vendorName: invoice?.vendor?.name || null,
+              amount: payment.amount !== undefined ? Number(payment.amount) : null,
+              gatewayStatus: gatewayResponse.status,
+              invoicePaymentStatus: paymentStatus,
+              status: finalStatus,
+            },
           },
         });
 
-        const invoice = await tx.invoice.findUnique({ where: { id: payment.invoice_id } });
-        const successfulPayments = await tx.payment.findMany({
-          where: { invoice_id: payment.invoice_id, status: PAYMENT_STATUS.SUCCESS },
-        });
-
-        const totalPaid = successfulPayments.reduce((sum, p) => sum + Number(p.amount), 0);
-        const remainingAmount = Math.max(0, Number(invoice.invoice_total) - totalPaid);
-
-        let paymentStatus = 'UNPAID';
-        if (remainingAmount <= 0.01 && totalPaid > 0) {
-          paymentStatus = 'PAID';
-        } else if (totalPaid > 0) {
-          paymentStatus = 'PARTIALLY_PAID';
-        } else if (finalStatus === PAYMENT_STATUS.FAILED && Number(invoice.paid_amount) === 0) {
-          paymentStatus = 'PAYMENT_FAILED';
-        } else {
-          paymentStatus = invoice.payment_status;
+        const notifyTargets = new Set([payment.created_by_id, invoice?.created_by_id].filter(Boolean));
+        for (const uid of notifyTargets) {
+          notificationService
+            .createNotification(
+              uid,
+              finalStatus === PAYMENT_STATUS.SUCCESS ? 'payment_completed' : 'payment_failed',
+              finalStatus === PAYMENT_STATUS.SUCCESS ? 'Payment Success' : 'Payment Failed',
+              `Payment ${payment.payment_number} for ${invoice?.invoice_number || 'invoice'} (${payment.currency} ${payment.amount}) has ${finalStatus.toLowerCase()}. Ref: ${resolvedTxnRef || 'N/A'}.`,
+              'payment',
+              paymentId,
+            )
+            .catch(() => {});
         }
-
-        await tx.invoice.update({
-          where: { id: payment.invoice_id },
-          data: {
-            paid_amount: totalPaid,
-            remaining_amount: remainingAmount,
-            payment_status: paymentStatus,
-            last_payment_date: finalStatus === PAYMENT_STATUS.SUCCESS ? new Date() : invoice.last_payment_date,
-            last_payment_id: finalStatus === PAYMENT_STATUS.SUCCESS ? paymentId : invoice.last_payment_id,
-          },
-        });
-
-        notificationService
-          .createNotification(
-            payment.created_by_id,
-            finalStatus === PAYMENT_STATUS.SUCCESS ? 'payment_completed' : 'payment_failed',
-            finalStatus === PAYMENT_STATUS.SUCCESS ? ' Payment Success' : ' Payment Failed',
-            `Payment request ${payment.payment_number} for amount ${payment.currency} ${payment.amount} has ${finalStatus.toLowerCase()}.`,
-            'payment',
-            paymentId,
-          )
-          .catch(() => {});
       });
     } catch (error) {
       console.error(`[PaymentService] Gateway process crash for payment ID ${paymentId}:`, error.message);
@@ -1534,6 +2171,19 @@ class PaymentService {
           response_message: `Gateway execution failed: ${error.message}`,
         })
         .catch(console.error);
+      await createAuditEntrySafely(prisma, {
+        entityType: 'payment',
+        entityId: paymentId,
+        action: 'payment_failed',
+        fromStatus: PAYMENT_STATUS.PROCESSING,
+        toStatus: PAYMENT_STATUS.FAILED,
+        remarks: `Gateway execution failed for payment ${paymentId}: ${error.message}`,
+        newValue: {
+          paymentId,
+          error: error.message,
+          status: PAYMENT_STATUS.FAILED,
+        },
+      });
     }
   }
 
@@ -1595,52 +2245,303 @@ class PaymentService {
    * TASK 5 — Live Dashboard Statistics from PostgreSQL.
    * Returns live counts and sums for pending, approved, rejected, today's, and monthly requests.
    */
+  async getPaymentPipeline(user) {
+    const roleLabel = (r) => {
+      if (r === ROLES.TEAM_LEAD) return 'Team Lead';
+      if (r === ROLES.MANAGER) return 'Manager';
+      if (r === ROLES.FINANCE_HEAD) return 'Finance Head';
+      return r || 'Approver';
+    };
+
+    const invoices = await prisma.invoice.findMany({
+      where: {
+        deleted_at: null,
+        status: { notIn: [INVOICE_STATUS.DRAFT, INVOICE_STATUS.CANCELLED] },
+        ...(user.role === ROLES.CASE_MANAGER && { created_by_id: user.id }),
+      },
+      include: {
+        vendor: {
+          select: { id: true, name: true, vendor_code: true, gst_number: true },
+        },
+        purchase_order: {
+          include: {
+            installments: { orderBy: { installment_number: 'asc' } },
+            grns: { where: { deleted_at: null }, orderBy: { created_at: 'desc' }, take: 1 },
+          },
+        },
+        three_way_matches: {
+          orderBy: { created_at: 'desc' },
+          take: 1,
+        },
+        payment_approvals: {
+          orderBy: { requested_at: 'desc' },
+          take: 1,
+          include: {
+            approver: { select: { id: true, first_name: true, last_name: true, email: true, role: true } },
+          },
+        },
+        payments: {
+          where: { status: { in: ['PENDING', 'INITIATED', 'PROCESSING', 'SUCCESS', 'COMPLETED'] } },
+          orderBy: { created_at: 'desc' },
+          select: { id: true, payment_number: true, status: true, amount: true, installment_id: true },
+        },
+      },
+      orderBy: { updated_at: 'desc' },
+      take: 60,
+    });
+
+    const mapped = invoices.map((inv) => {
+      const match = inv.three_way_matches?.[0] || null;
+      const latestApproval = inv.payment_approvals?.[0] || null;
+      const processingPayment = (inv.payments || []).find((p) => ['INITIATED', 'PROCESSING'].includes(p.status)) || null;
+      const pendingPayment = (inv.payments || []).find((p) => p.status === PAYMENT_STATUS.PENDING) || null;
+      const invoiceTotal = toMoney(inv.invoice_total || inv.amount || 0);
+      const paidAmount = toMoney(inv.paid_amount || 0);
+      const remainingAmount = toMoney(inv.remaining_amount ?? Math.max(0, invoiceTotal - paidAmount));
+      const isFullyPaid =
+        inv.payment_status === 'PAID' ||
+        inv.status === 'PAID' ||
+        (remainingAmount <= 0.01 && paidAmount > 0 && !pendingPayment && !processingPayment);
+
+      const grnSnap = match?.grn_snapshot || match?.grnSnapshot;
+      const directGrn = inv.purchase_order?.grns?.[0];
+      const grnNumber =
+        grnSnap?.grnNumber ||
+        grnSnap?.grn_number ||
+        directGrn?.grn_number ||
+        inv.tax_summary?.grnNumber ||
+        null;
+
+      const invStatusUpper = String(inv.status || '').toUpperCase();
+      const matchStatusUpper = String(inv.three_way_match_status || match?.status || 'PENDING').toUpperCase();
+      const adminReviewUpper = String(match?.admin_review_status || inv.admin_review_status || 'PENDING').toUpperCase();
+      const approverName = latestApproval?.approver
+        ? `${latestApproval.approver.first_name || ''} ${latestApproval.approver.last_name || ''}`.trim() || latestApproval.approver.email
+        : null;
+      const dynamicRole =
+        latestApproval?.required_role ||
+        inv.required_approval_role ||
+        getRequiredPaymentApprovalRole(remainingAmount > 0 ? remainingAmount : invoiceTotal, inv.currency);
+
+      let pipelineStage = 'MATCHING_PENDING';
+      let pipelineStageLabel = 'Matching Pending';
+
+      if (isFullyPaid) {
+        pipelineStage = 'PAID';
+        pipelineStageLabel = 'Paid';
+      } else if (processingPayment) {
+        pipelineStage = 'PAYMENT_PROCESSING';
+        pipelineStageLabel =
+          processingPayment.status === PAYMENT_STATUS.INITIATED
+            ? `Payment Approved — Ready for Execution (${processingPayment.payment_number})`
+            : `Payment Processing (${processingPayment.payment_number})`;
+      } else if (pendingPayment) {
+        pipelineStage = 'PAYMENT_PENDING_RELEASE';
+        pipelineStageLabel = `Payment Processing — Request ${pendingPayment.payment_number} Pending Release`;
+      } else if (
+        invStatusUpper === INVOICE_STATUS.REJECTED ||
+        latestApproval?.status === 'REJECTED' ||
+        adminReviewUpper === 'REJECTED'
+      ) {
+        pipelineStage = 'REJECTED';
+        pipelineStageLabel = latestApproval?.status === 'REJECTED' ? 'Rejected at Payment Approval' : 'Rejected';
+      } else if (invStatusUpper === INVOICE_STATUS.ON_HOLD || latestApproval?.status === 'ON_HOLD') {
+        pipelineStage = 'ON_HOLD';
+        pipelineStageLabel = `On Hold (${roleLabel(dynamicRole)})`;
+      } else if (latestApproval?.status === 'PENDING') {
+        pipelineStage = 'PAYMENT_APPROVAL_PENDING';
+        pipelineStageLabel = `Payment Approval Pending — ${roleLabel(latestApproval.required_role)}${approverName ? ` (${approverName})` : ''}`;
+      } else if (inv.payment_status === 'PARTIALLY_PAID' || invStatusUpper === 'PARTIALLY_PAID') {
+        pipelineStage = 'PARTIALLY_PAID';
+        pipelineStageLabel = 'Partially Paid — Ready for Next Release';
+      } else if (latestApproval?.status === 'APPROVED' && invStatusUpper === INVOICE_STATUS.APPROVED) {
+        pipelineStage = 'PAYMENT_APPROVED';
+        pipelineStageLabel = 'Payment Approved — Ready for Release';
+      } else if (
+        [
+          INVOICE_STATUS.PENDING_TEAM_LEAD,
+          INVOICE_STATUS.PENDING_MANAGER,
+          INVOICE_STATUS.PENDING_FINANCE_HEAD,
+          'PENDING_PAYMENT',
+        ].includes(invStatusUpper) &&
+        adminReviewUpper === 'APPROVED'
+      ) {
+        pipelineStage = 'PAYMENT_APPROVAL_PENDING';
+        pipelineStageLabel = `Payment Approval Pending — ${roleLabel(dynamicRole)}`;
+      } else if (matchStatusUpper === 'MATCHED' && adminReviewUpper === 'PENDING') {
+        pipelineStage = 'FINANCE_VERIFICATION_PENDING';
+        pipelineStageLabel = 'Matching Completed — Finance Verification Pending';
+      } else if (matchStatusUpper === 'MATCHED' && adminReviewUpper === 'APPROVED') {
+        pipelineStage = 'MATCHING_COMPLETED';
+        pipelineStageLabel = 'Matching Completed';
+      } else if (['MISMATCH', 'PARTIAL_MATCH', 'UNMATCHED'].includes(matchStatusUpper)) {
+        pipelineStage = 'MATCHING_MISMATCH';
+        pipelineStageLabel = `Matching Review Needed (${matchStatusUpper})`;
+      }
+
+      const installmentPlan = summarizeInstallmentPlan(inv.purchase_order?.installments || [], inv);
+      return {
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoice_number,
+        invoiceDate: inv.invoice_date,
+        dueDate: inv.due_date,
+        invoiceStatus: inv.status,
+        paymentStatus: inv.payment_status,
+        poId: inv.purchase_order_id,
+        poNumber: inv.purchase_order?.po_number || null,
+        poPaymentType: inv.purchase_order?.payment_type || 'ONE_TIME',
+        nextPayableAmount: installmentPlan.currentInstallment
+          ? installmentPlan.currentInstallment.remainingAmount
+          : remainingAmount,
+        currentInstallment: installmentPlan.currentInstallment,
+        paidInstallments: installmentPlan.paidInstallmentCount,
+        totalInstallments: installmentPlan.installmentCount,
+        grnNumber,
+        vendorId: inv.vendor_id,
+        vendorName: inv.vendor?.name || null,
+        vendorCode: inv.vendor?.vendor_code || null,
+        threeWayMatchId: match?.id || null,
+        threeWayMatchStatus: inv.three_way_match_status || match?.status || 'PENDING',
+        threeWayMatchPercentage: Number(inv.three_way_match_percentage || match?.match_percentage || 0),
+        adminReviewStatus: match?.admin_review_status || inv.admin_review_status || null,
+        paymentApprovalId: latestApproval?.id || null,
+        paymentApprovalStatus: latestApproval?.status || null,
+        paymentApprovalRole:
+          latestApproval?.required_role || (adminReviewUpper === 'APPROVED' ? dynamicRole : null),
+        paymentApproverName: approverName,
+        pendingPaymentId: pendingPayment?.id || null,
+        pendingPaymentNumber: pendingPayment?.payment_number || null,
+        processingPaymentId: processingPayment?.id || null,
+        processingPaymentNumber: processingPayment?.payment_number || null,
+        processingPaymentStatus: processingPayment?.status || null,
+        invoiceTotal,
+        paidAmount,
+        remainingAmount,
+        currency: inv.currency || 'INR',
+        pipelineStage,
+        pipelineStageLabel,
+        updatedAt: inv.updated_at,
+      };
+    });
+
+    return mapped.sort((a, b) => {
+      const aPaid = a.pipelineStage === 'PAID' ? 1 : 0;
+      const bPaid = b.pipelineStage === 'PAID' ? 1 : 0;
+      if (aPaid !== bPaid) return aPaid - bPaid;
+      return new Date(b.updatedAt) - new Date(a.updatedAt);
+    });
+  }
+
   async getPaymentStats(user) {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
     let roleWhere = {};
+    let paScopeWhere = {};
+    let invoiceScopeWhere = {};
     if (user.role === ROLES.CASE_MANAGER) {
-      roleWhere = { created_by_id: user.id };
+      roleWhere = { OR: [{ created_by_id: user.id }, { invoice: { created_by_id: user.id } }] };
+      paScopeWhere = { OR: [{ requested_by_id: user.id }, { invoice: { created_by_id: user.id } }] };
+      invoiceScopeWhere = { created_by_id: user.id };
     } else if ([ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD].includes(user.role)) {
       roleWhere = paymentWhereForApprovalRole(user.role) || {};
+      paScopeWhere = user.role === ROLES.FINANCE_HEAD ? {} : { OR: [{ approver_id: user.id }, { required_role: user.role }] };
     }
 
-    const pendingWhere = {
-      ...roleWhere,
-      status: PAYMENT_STATUS.PENDING,
-    };
-
+    const pendingWhere = { ...roleWhere, status: PAYMENT_STATUS.PENDING };
     const approvedWhere = {
       ...roleWhere,
-      status: { in: [PAYMENT_STATUS.INITIATED, PAYMENT_STATUS.PROCESSING, PAYMENT_STATUS.SUCCESS] },
+      status: { in: [PAYMENT_STATUS.INITIATED, PAYMENT_STATUS.PROCESSING, PAYMENT_STATUS.SUCCESS, PAYMENT_STATUS.COMPLETED] },
     };
-
     const rejectedWhere = {
       ...roleWhere,
       status: { in: [PAYMENT_STATUS.FAILED, PAYMENT_STATUS.RETURNED, PAYMENT_STATUS.CANCELLED] },
     };
 
-    const todayWhere = {
-      ...roleWhere,
-      created_at: { gte: startOfToday },
-    };
-
-    const monthlyWhere = {
-      ...roleWhere,
-      created_at: { gte: startOfMonth },
-    };
-
-    const [pending, approved, rejected, todayRequests, monthlyRequests, pendingSum, totalSum] = await Promise.all([
-      prisma.payment.count({ where: pendingWhere }),
+    const [
+      pendingPaymentsList,
+      approved,
+      rejected,
+      todayRequests,
+      monthlyRequests,
+      approvedSum,
+      totalSum,
+      pendingPAList,
+      awaitingMatchInvoices,
+      eligibleReadyInvoices,
+    ] = await Promise.all([
+      prisma.payment.findMany({ where: pendingWhere, select: { id: true, invoice_id: true, amount: true } }),
       prisma.payment.count({ where: approvedWhere }),
       prisma.payment.count({ where: rejectedWhere }),
-      prisma.payment.count({ where: todayWhere }),
-      prisma.payment.count({ where: monthlyWhere }),
-      prisma.payment.aggregate({ where: pendingWhere, _sum: { amount: true } }),
+      prisma.payment.count({ where: { ...roleWhere, created_at: { gte: startOfToday } } }),
+      prisma.payment.count({ where: { ...roleWhere, created_at: { gte: startOfMonth } } }),
+      prisma.payment.aggregate({ where: approvedWhere, _sum: { amount: true } }),
       prisma.payment.aggregate({ where: roleWhere, _sum: { amount: true } }),
+      prisma.paymentApproval.findMany({
+        where: { ...paScopeWhere, status: { in: ['PENDING', 'ON_HOLD'] }, payment_id: null },
+        select: { id: true, invoice_id: true, amount: true },
+      }),
+      prisma.invoice.findMany({
+        where: {
+          ...invoiceScopeWhere,
+          deleted_at: null,
+          three_way_match_status: 'MATCHED',
+          status: {
+            in: [
+              INVOICE_STATUS.PENDING_ADMIN_REVIEW,
+              'PENDING_PAYMENT',
+              INVOICE_STATUS.PENDING_TEAM_LEAD,
+              INVOICE_STATUS.PENDING_MANAGER,
+              INVOICE_STATUS.PENDING_FINANCE_HEAD,
+            ],
+          },
+        },
+        select: { id: true, invoice_total: true, amount: true, remaining_amount: true },
+      }),
+      prisma.invoice.findMany({
+        where: {
+          ...invoiceScopeWhere,
+          deleted_at: null,
+          three_way_match_status: 'MATCHED',
+          status: { in: [INVOICE_STATUS.APPROVED, 'PARTIALLY_PAID', 'PENDING_PAYMENT'] },
+          payment_status: { not: 'PAID' },
+          remaining_amount: { gt: 0 },
+          payment_approvals: { some: { status: 'APPROVED' } },
+        },
+        select: {
+          id: true,
+          invoice_total: true,
+          amount: true,
+          remaining_amount: true,
+          payments: { where: { status: PAYMENT_STATUS.PENDING }, select: { id: true } },
+        },
+      }),
     ]);
+
+    // Deduplicate pending items by invoice_id so the same invoice/payment is never counted twice
+    const seenPendingInvoices = new Set();
+    let pendingAmount = 0;
+    let pending = 0;
+    for (const p of pendingPaymentsList) {
+      pending += 1;
+      pendingAmount += Number(p.amount || 0);
+      if (p.invoice_id) seenPendingInvoices.add(p.invoice_id);
+    }
+    for (const pa of pendingPAList) {
+      if (pa.invoice_id && seenPendingInvoices.has(pa.invoice_id)) continue;
+      pending += 1;
+      pendingAmount += Number(pa.amount || 0);
+      if (pa.invoice_id) seenPendingInvoices.add(pa.invoice_id);
+    }
+    for (const inv of awaitingMatchInvoices) {
+      if (seenPendingInvoices.has(inv.id)) continue;
+      pending += 1;
+      pendingAmount += Number(inv.remaining_amount ?? inv.invoice_total ?? inv.amount ?? 0);
+      seenPendingInvoices.add(inv.id);
+    }
+
+    const readyWithoutPendingPayment = eligibleReadyInvoices.filter((inv) => !(inv.payments?.length));
 
     return {
       pending,
@@ -1648,10 +2549,21 @@ class PaymentService {
       rejected,
       todayRequests,
       monthlyRequests,
-      pendingAmount: Number(pendingSum._sum.amount || 0),
+      pendingPaymentCount: pendingPaymentsList.length,
+      pendingApprovalCount: pendingPAList.length,
+      awaitingInvoiceApprovalCount: awaitingMatchInvoices.length,
+      eligibleReadyCount: readyWithoutPendingPayment.length,
+      eligibleReadyAmount: readyWithoutPendingPayment.reduce(
+        (sum, inv) => sum + Number(inv.remaining_amount ?? inv.invoice_total ?? inv.amount ?? 0),
+        0,
+      ),
+      pendingAmount: toMoney(pendingAmount),
+      approvedAmount: Number(approvedSum._sum.amount || 0),
       totalAmount: Number(totalSum._sum.amount || 0),
       approvalLimits: {
         teamLeadMax: TEAM_LEAD_PAYMENT_APPROVAL_MAX,
+        managerMax: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
+        financeHeadAbove: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
         financeHeadMin: FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD,
       },
     };

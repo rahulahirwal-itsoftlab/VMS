@@ -7,6 +7,12 @@ import prisma from '../../config/prisma.js';
 import notificationService from '../notifications/notification.service.js';
 import { ensureProductRequestSchema } from '../product-requests/productRequest.repository.js';
 import { ensureQuotationComparisonSchema } from '../quotation-comparisons/quotationComparison.repository.js';
+import {
+  actorDisplayName,
+  buildActorMeta,
+  createAuditEntry,
+  sanitizeAuditPayload,
+} from '../../utils/audit-helper.js';
 
 export const PO_STATUS = {
   CREATED: 'created',
@@ -154,6 +160,12 @@ const calculatePurchaseOrderTax = ({ vendor, items = [], otherCharges = 0 }) => 
       igstAmount,
       gstAmount,
       lineTotal,
+      ...(item.specifications !== undefined && { specifications: item.specifications || null }),
+      ...(item.requestedQuantity !== undefined && { requestedQuantity: Number(item.requestedQuantity) }),
+      ...(item.quotedQuantity !== undefined && { quotedQuantity: Number(item.quotedQuantity) }),
+      ...(item.quotationRebate !== undefined && { quotationRebate: roundMoney(item.quotationRebate) }),
+      ...(item.deliveryCharges !== undefined && { deliveryCharges: roundMoney(item.deliveryCharges) }),
+      ...(item.otherCharges !== undefined && { otherCharges: roundMoney(item.otherCharges) }),
     };
   });
 
@@ -340,17 +352,76 @@ class PurchaseOrderService {
       }
       if (payload.quotationComparisonId) {
         await ensureQuotationComparisonSchema();
+        await ensureProductRequestSchema();
       }
 
       const poNumber = await generatePoNumber();
 
       const created = await purchaseOrderRepository.transaction(async (tx) => {
+        let linkedComparison = null;
+        if (payload.quotationComparisonId) {
+          linkedComparison = await tx.quotationComparison.findUnique({
+            where: { id: payload.quotationComparisonId },
+          });
+
+          if (!linkedComparison || linkedComparison.deleted_at) {
+            throw new ApiError(404, 'Linked Quotation Comparison not found.');
+          }
+          if (linkedComparison.status === 'PO_GENERATED' || linkedComparison.generated_po_id) {
+            throw new ApiError(409, 'A Purchase Order has already been generated for this quotation comparison.');
+          }
+          if (linkedComparison.status !== 'APPROVED') {
+            throw new ApiError(409, `Purchase Order can only be created from an APPROVED quotation comparison (current status: ${linkedComparison.status}).`);
+          }
+          if (linkedComparison.recommended_vendor_id && linkedComparison.recommended_vendor_id !== payload.vendorId) {
+            throw new ApiError(400, 'Purchase Order vendor must match the approved recommended vendor.');
+          }
+          const targetQuotationId = payload.selectedQuotationId || linkedComparison.recommended_quotation_id;
+          if (linkedComparison.recommended_quotation_id && targetQuotationId !== linkedComparison.recommended_quotation_id) {
+            throw new ApiError(400, 'Selected quotation must match the Finance-approved recommended quotation.');
+          }
+          if (targetQuotationId && typeof tx.vendorQuotation?.findUnique === 'function') {
+            const approvedQuotation = await tx.vendorQuotation.findUnique({
+              where: { id: targetQuotationId },
+              include: { items: true },
+            });
+            if (!approvedQuotation || approvedQuotation.comparison_id !== linkedComparison.id) {
+              throw new ApiError(400, 'Selected vendor quotation does not belong to the approved comparison.');
+            }
+            if (approvedQuotation.valid_until) {
+              const validEnd = new Date(approvedQuotation.valid_until);
+              validEnd.setHours(23, 59, 59, 999);
+              if (!Number.isNaN(validEnd.getTime()) && validEnd.getTime() < Date.now()) {
+                throw new ApiError(400, `Selected quotation ${approvedQuotation.quotation_number} has expired and cannot be converted into a Purchase Order.`);
+              }
+            }
+            if (approvedQuotation.payment_terms && payload.paymentTerms && String(payload.paymentTerms).trim() !== String(approvedQuotation.payment_terms).trim()) {
+              throw new ApiError(400, `Payment terms must match approved quotation terms (${approvedQuotation.payment_terms}).`);
+            }
+            const approvedItems = (approvedQuotation.items || []).filter((it) => !it.is_missing);
+            for (const submittedItem of taxCalculation.items) {
+              const matched = approvedItems.find(
+                (aq) => String(aq.item_name || '').trim().toLowerCase() === String(submittedItem.itemName || '').trim().toLowerCase(),
+              );
+              if (!matched) {
+                throw new ApiError(400, `Item "${submittedItem.itemName}" is not part of the approved vendor quotation.`);
+              }
+              const aqQty = Number(matched.quantity || 1);
+              const approvedNetRate = aqQty > 0 ? roundMoney(Number(matched.taxable_amount || 0) / aqQty) : Number(matched.unit_price || 0);
+              if (Math.abs(Number(submittedItem.unitPrice) - approvedNetRate) > 0.05 || Number(submittedItem.gstRate || 0) !== Number(matched.gst_rate || 0)) {
+                throw new ApiError(400, `Pricing or GST rate for "${submittedItem.itemName}" cannot differ from the Finance-approved vendor quotation.`);
+              }
+            }
+          }
+        }
+
         let linkedRequest = null;
         let orderedQtyDelta = 0;
+        const effectiveProductRequestId = payload.productRequestId || linkedComparison?.product_request_id || null;
 
-        if (payload.productRequestId) {
+        if (effectiveProductRequestId) {
           linkedRequest = await tx.productRequest.findUnique({
-            where: { id: payload.productRequestId },
+            where: { id: effectiveProductRequestId },
           });
 
           if (!linkedRequest || linkedRequest.deleted_at) {
@@ -389,26 +460,6 @@ class PurchaseOrderService {
           orderedQtyDelta = totalRequestedInPO;
         }
 
-        let linkedComparison = null;
-        if (payload.quotationComparisonId) {
-          linkedComparison = await tx.quotationComparison.findUnique({
-            where: { id: payload.quotationComparisonId },
-          });
-
-          if (!linkedComparison || linkedComparison.deleted_at) {
-            throw new ApiError(404, 'Linked Quotation Comparison not found.');
-          }
-          if (linkedComparison.status === 'PO_GENERATED' || linkedComparison.generated_po_id) {
-            throw new ApiError(409, 'A Purchase Order has already been generated for this quotation comparison.');
-          }
-          if (linkedComparison.status !== 'APPROVED') {
-            throw new ApiError(409, `Purchase Order can only be created from an APPROVED quotation comparison (current status: ${linkedComparison.status}).`);
-          }
-          if (linkedComparison.recommended_vendor_id && linkedComparison.recommended_vendor_id !== payload.vendorId) {
-            throw new ApiError(400, 'Purchase Order vendor must match the approved recommended vendor.');
-          }
-        }
-
         const po = await tx.purchaseOrder.create({
           data: {
             po_number: poNumber,
@@ -419,12 +470,24 @@ class PurchaseOrderService {
             description: payload.description || null,
             billing_address: payload.billingAddress || null,
             delivery_address: payload.deliveryAddress || null,
+            delivery_terms: payload.deliveryTerms || null,
             order_date: payload.orderDate ? new Date(payload.orderDate) : new Date(),
             expected_delivery_date: payload.expectedDeliveryDate ? new Date(payload.expectedDeliveryDate) : null,
             payment_terms: payload.paymentTerms || null,
             payment_type: paymentType,
             line_items: taxCalculation.items,
-            tax_summary: taxCalculation.summary,
+            tax_summary: {
+              ...taxCalculation.summary,
+              ...(payload.quotationRebateTotal !== undefined && { quotationRebateTotal: roundMoney(payload.quotationRebateTotal) }),
+              ...(payload.deliveryCharges !== undefined && { deliveryCharges: roundMoney(payload.deliveryCharges) }),
+              ...(payload.warranty && { warranty: payload.warranty }),
+              ...(payload.warrantyMonths !== undefined && { warrantyMonths: Number(payload.warrantyMonths) }),
+              ...(payload.deliveryTimeline && { deliveryTimeline: payload.deliveryTimeline }),
+              ...(payload.deliveryDays !== undefined && { deliveryDays: Number(payload.deliveryDays) }),
+              ...(payload.quotationNumber && { quotationNumber: payload.quotationNumber }),
+              ...(payload.quotationValidUntil && { quotationValidUntil: payload.quotationValidUntil }),
+              ...(payload.comparisonNumber && { comparisonNumber: payload.comparisonNumber }),
+            },
             status: PO_STATUS.CREATED,
             po_type: payload.poType || 'STANDARD',
             purchase_requisition_number:
@@ -435,7 +498,7 @@ class PurchaseOrderService {
             department: payload.department || linkedRequest?.department || linkedComparison?.department || null,
             cost_center: payload.costCenter || null,
             requester: payload.requester || linkedRequest?.requester_name || null,
-            buyer: payload.buyer || null,
+            buyer: payload.buyer || (user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.email : null),
             quotation_date: payload.quotationDate ? new Date(payload.quotationDate) : null,
             installments: preparedInstallments.length > 0 ? {
               create: preparedInstallments,
@@ -506,9 +569,45 @@ class PurchaseOrderService {
               to_status: nextPrStatus,
               performed_by_id: user.id,
               remarks: `Linked Purchase Order ${po.po_number} created from ${linkedRequest.request_number}.`,
+              new_value: {
+                purchaseOrderId: po.id,
+                poNumber: po.po_number,
+                referenceNumber: linkedRequest.request_number,
+                requestNumber: linkedRequest.request_number,
+                vendorId: po.vendor_id,
+                vendorName: po.vendor?.name || vendor.name,
+                ...buildActorMeta(user),
+              },
             },
           });
         }
+
+        await createAuditEntry(tx, {
+          entityType: 'purchase_order',
+          entityId: po.id,
+          action: 'po_created',
+          toStatus: po.status,
+          user,
+          remarks: `Purchase Order ${po.po_number} created for vendor ${po.vendor?.name || vendor.name} by ${actorDisplayName(user)}.`,
+          newValue: {
+            purchaseOrderId: po.id,
+            poNumber: po.po_number,
+            referenceNumber: po.po_number,
+            vendorId: po.vendor_id,
+            vendorCode: po.vendor?.vendor_code || vendor.vendor_code || null,
+            vendorName: po.vendor?.name || vendor.name,
+            department: po.department || null,
+            currency: po.currency,
+            amount: Number(po.amount),
+            paymentType: po.payment_type || null,
+            productRequestId: linkedRequest?.id || null,
+            requestNumber: linkedRequest?.request_number || null,
+            quotationComparisonId: linkedComparison?.id || null,
+            comparisonNumber: linkedComparison?.comparison_number || null,
+            status: po.status,
+            items: Array.isArray(po.line_items) ? po.line_items : [],
+          },
+        });
 
         return po;
       });
@@ -690,8 +789,15 @@ class PurchaseOrderService {
           to_status: updated.status,
           performed_by_id: user.id,
           remarks: payload.reason || `Purchase Order updated. Changes: ${summary}`,
-          old_value: existing,
-          new_value: updated,
+          old_value: sanitizeAuditPayload(existing),
+          new_value: sanitizeAuditPayload({
+            ...updated,
+            purchaseOrderId: updated.id,
+            poNumber: updated.po_number,
+            referenceNumber: updated.po_number,
+            vendorName: updated.vendor?.name || existing.vendor?.name || null,
+            ...buildActorMeta(user),
+          }),
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },
@@ -738,8 +844,15 @@ class PurchaseOrderService {
           to_status: existing.status,
           performed_by_id: user.id,
           remarks: deleteReason,
-          old_value: existing,
-          new_value: deleted,
+          old_value: sanitizeAuditPayload(existing),
+          new_value: sanitizeAuditPayload({
+            ...deleted,
+            purchaseOrderId: deleted.id,
+            poNumber: deleted.po_number,
+            referenceNumber: deleted.po_number,
+            vendorName: deleted.vendor?.name || existing.vendor?.name || null,
+            ...buildActorMeta(user),
+          }),
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },

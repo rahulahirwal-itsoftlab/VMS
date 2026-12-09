@@ -12,6 +12,11 @@ import {
   REPORT_TYPES,
 } from './warehouse.constants.js';
 import { ROLES } from '../../zodSchema/index.js';
+import {
+  actorDisplayName,
+  createAuditEntry,
+  createAuditEntrySafely,
+} from '../../utils/audit-helper.js';
 import XLSX from 'xlsx';
 
 // ─── Sequence Generators ──────────────────────────────────────────────────────
@@ -65,21 +70,22 @@ class WarehouseService {
       status: payload.status || 'ACTIVE',
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'warehouse',
-          entity_id: warehouse.id,
-          action: 'created',
-          performed_by_id: user?.id || null,
-          remarks: `Warehouse ${warehouse.name} (${warehouse.code}) created.`,
-          new_value: warehouse,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'warehouse',
+      entityId: warehouse.id,
+      action: 'warehouse_created',
+      toStatus: warehouse.status,
+      user,
+      remarks: `Warehouse ${warehouse.name} (${warehouse.code}) created.`,
+      newValue: {
+        ...warehouse,
+        warehouseId: warehouse.id,
+        warehouseName: warehouse.name,
+        warehouseCode: warehouse.code,
+        referenceNumber: warehouse.code,
+      },
+      req,
+    });
 
     return warehouse;
   }
@@ -111,22 +117,29 @@ class WarehouseService {
       ...(payload.status && { status: payload.status }),
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'warehouse',
-          entity_id: id,
-          action: 'updated',
-          performed_by_id: user?.id || null,
-          remarks: `Warehouse ${updated.name} updated.`,
-          old_value: existing,
-          new_value: updated,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'warehouse',
+      entityId: id,
+      action: 'warehouse_updated',
+      fromStatus: existing.status,
+      toStatus: updated.status,
+      user,
+      remarks: `Warehouse ${updated.name} (${updated.code}) updated.`,
+      oldValue: {
+        ...existing,
+        warehouseId: existing.id,
+        warehouseName: existing.name,
+        warehouseCode: existing.code,
+      },
+      newValue: {
+        ...updated,
+        warehouseId: updated.id,
+        warehouseName: updated.name,
+        warehouseCode: updated.code,
+        referenceNumber: updated.code,
+      },
+      req,
+    });
 
     return updated;
   }
@@ -151,6 +164,8 @@ class WarehouseService {
           { name: { contains: query.search, mode: 'insensitive' } },
           { code: { contains: query.search, mode: 'insensitive' } },
           { city: { contains: query.search, mode: 'insensitive' } },
+          { state: { contains: query.search, mode: 'insensitive' } },
+          { address: { contains: query.search, mode: 'insensitive' } },
           { contact_person: { contains: query.search, mode: 'insensitive' } },
         ],
       }),
@@ -163,8 +178,13 @@ class WarehouseService {
       orderBy: { [query.sortBy || 'created_at']: query.sortOrder || 'desc' },
     });
 
+    const formattedWarehouses = warehouses.map((w) => ({
+      ...w,
+      location: [w.city, w.state].filter(Boolean).join(', ') || w.address || '',
+    }));
+
     return {
-      warehouses,
+      warehouses: formattedWarehouses,
       total,
       page,
       limit,
@@ -197,21 +217,23 @@ class WarehouseService {
       status: payload.status || 'ACTIVE',
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'inventory_item',
-          entity_id: item.id,
-          action: 'created',
-          performed_by_id: user?.id || null,
-          remarks: `Item ${item.item_name} (${item.item_code}) created.`,
-          new_value: item,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'inventory_item',
+      entityId: item.id,
+      action: 'item_created',
+      toStatus: item.status,
+      user,
+      remarks: `Inventory item ${item.item_name} (${item.item_code}) created.`,
+      newValue: {
+        ...item,
+        itemId: item.id,
+        itemCode: item.item_code,
+        sku: item.item_code,
+        itemName: item.item_name,
+        referenceNumber: item.item_code,
+      },
+      req,
+    });
 
     return item;
   }
@@ -241,22 +263,31 @@ class WarehouseService {
       ...(payload.status && { status: payload.status }),
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'inventory_item',
-          entity_id: id,
-          action: 'updated',
-          performed_by_id: user?.id || null,
-          remarks: `Item ${updated.item_name} updated.`,
-          old_value: existing,
-          new_value: updated,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'inventory_item',
+      entityId: id,
+      action: 'item_updated',
+      fromStatus: existing.status,
+      toStatus: updated.status,
+      user,
+      remarks: `Inventory item ${updated.item_name} (${updated.item_code}) updated.`,
+      oldValue: {
+        ...existing,
+        itemId: existing.id,
+        itemCode: existing.item_code,
+        sku: existing.item_code,
+        itemName: existing.item_name,
+      },
+      newValue: {
+        ...updated,
+        itemId: updated.id,
+        itemCode: updated.item_code,
+        sku: updated.item_code,
+        itemName: updated.item_name,
+        referenceNumber: updated.item_code,
+      },
+      req,
+    });
 
     return updated;
   }
@@ -431,6 +462,7 @@ class WarehouseService {
       });
 
       // 2. Process each item: update stock & log movement
+      const stockChanges = [];
       for (const inwardItem of stockInward.items) {
         const itemQty = Number(inwardItem.quantity);
         const itemRecord = inwardItem.item;
@@ -454,6 +486,7 @@ class WarehouseService {
           itemRecord.reorder_level,
           currentStock ? currentStock.damaged_quantity : 0
         );
+        const movementNumber = generateSequenceNumber('MOV');
 
         await tx.warehouseStock.upsert({
           where: {
@@ -482,7 +515,7 @@ class WarehouseService {
         // Create immutable StockMovement
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: inwardItem.item_id,
             warehouse_id: payload.warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_INWARD,
@@ -498,26 +531,68 @@ class WarehouseService {
             remarks: `Inward receipt ${stockInward.inward_number}`,
           },
         });
+
+        stockChanges.push({
+          itemId: inwardItem.item_id,
+          itemCode: itemRecord?.item_code || null,
+          sku: itemRecord?.item_code || null,
+          itemName: itemRecord?.item_name || 'Item',
+          inwardQuantity: itemQty,
+          previousStock: openingStock,
+          changeQuantity: itemQty,
+          updatedStock: newTotalQty,
+          unitPrice: inwardItem.unit_price !== null ? Number(inwardItem.unit_price) : null,
+          movementNumber,
+        });
       }
+
+      let linkedGrn = null;
+      if (stockInward.goods_receipt_note_id && typeof tx.goodsReceiptNote?.findUnique === 'function') {
+        linkedGrn = await tx.goodsReceiptNote.findUnique({
+          where: { id: stockInward.goods_receipt_note_id },
+          select: {
+            id: true,
+            grn_number: true,
+            purchase_order_id: true,
+            vendor_name: true,
+            purchase_order: { select: { po_number: true } },
+          },
+        });
+      }
+
+      await createAuditEntry(tx, {
+        entityType: 'stock_inward',
+        entityId: stockInward.id,
+        action: 'stock_inward_created',
+        toStatus: stockInward.status,
+        user,
+        remarks: `Stock inward ${stockInward.inward_number} confirmed at ${stockInward.warehouse?.name || warehouse.name} with ${stockChanges.length} item(s).`,
+        oldValue: {
+          warehouseId: stockInward.warehouse_id,
+          warehouseName: stockInward.warehouse?.name || warehouse.name,
+          stockChanges: stockChanges.map((c) => ({ itemName: c.itemName, sku: c.sku, previousStock: c.previousStock })),
+        },
+        newValue: {
+          inwardNumber: stockInward.inward_number,
+          referenceNumber: stockInward.inward_number,
+          warehouseId: stockInward.warehouse_id,
+          warehouseName: stockInward.warehouse?.name || warehouse.name,
+          warehouseCode: stockInward.warehouse?.code || warehouse.code,
+          linkedGrnId: stockInward.goods_receipt_note_id || null,
+          linkedGrnNumber: linkedGrn?.grn_number || null,
+          purchaseOrderId: stockInward.purchase_order_id || linkedGrn?.purchase_order_id || null,
+          poNumber: linkedGrn?.purchase_order?.po_number || null,
+          vendorName: linkedGrn?.vendor_name || null,
+          status: stockInward.status,
+          stockChanges,
+          items: stockChanges,
+          itemCount: stockChanges.length,
+        },
+        req,
+      });
 
       return stockInward;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_inward',
-          entity_id: result.id,
-          action: 'created',
-          performed_by_id: user?.id || null,
-          remarks: `Stock inward ${result.inward_number} confirmed with ${result.items.length} items.`,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -634,6 +709,7 @@ class WarehouseService {
       });
 
       // 3. Deduct stock and log movement
+      const stockChanges = [];
       for (const outwardItem of stockOutward.items) {
         const itemQty = Number(outwardItem.quantity);
         const itemRecord = outwardItem.item;
@@ -656,6 +732,7 @@ class WarehouseService {
           itemRecord.reorder_level,
           currentStock.damaged_quantity
         );
+        const movementNumber = generateSequenceNumber('MOV');
 
         await tx.warehouseStock.update({
           where: { id: currentStock.id },
@@ -668,7 +745,7 @@ class WarehouseService {
 
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: outwardItem.item_id,
             warehouse_id: payload.warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_OUTWARD,
@@ -684,26 +761,52 @@ class WarehouseService {
             remarks: `Outward issue ${stockOutward.outward_number}`,
           },
         });
+
+        stockChanges.push({
+          itemId: outwardItem.item_id,
+          itemCode: itemRecord?.item_code || null,
+          sku: itemRecord?.item_code || null,
+          itemName: itemRecord?.item_name || 'Item',
+          issuedQuantity: itemQty,
+          previousStock: openingStock,
+          changeQuantity: -itemQty,
+          updatedStock: newTotalQty,
+          movementNumber,
+        });
       }
+
+      await createAuditEntry(tx, {
+        entityType: 'stock_outward',
+        entityId: stockOutward.id,
+        action: 'stock_outward_created',
+        toStatus: stockOutward.status,
+        user,
+        remarks: `Stock outward ${stockOutward.outward_number} issued from ${stockOutward.warehouse?.name || 'Warehouse'} (${stockChanges.length} item(s)).`,
+        oldValue: {
+          warehouseId: stockOutward.warehouse_id,
+          warehouseName: stockOutward.warehouse?.name || null,
+          stockChanges: stockChanges.map((c) => ({ itemName: c.itemName, sku: c.sku, previousStock: c.previousStock })),
+        },
+        newValue: {
+          outwardNumber: stockOutward.outward_number,
+          referenceNumber: stockOutward.outward_number,
+          warehouseId: stockOutward.warehouse_id,
+          warehouseName: stockOutward.warehouse?.name || null,
+          warehouseCode: stockOutward.warehouse?.code || null,
+          receivingDepartment: stockOutward.receiving_department || null,
+          receivingPerson: stockOutward.receiving_person || null,
+          purpose: stockOutward.purpose || null,
+          reason: stockOutward.remarks || stockOutward.purpose || null,
+          status: stockOutward.status,
+          stockChanges,
+          items: stockChanges,
+          itemCount: stockChanges.length,
+        },
+        req,
+      });
 
       return stockOutward;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_outward',
-          entity_id: result.id,
-          action: 'created',
-          performed_by_id: user?.id || null,
-          remarks: `Stock outward ${result.outward_number} issued with ${result.items.length} items.`,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -800,21 +903,36 @@ class WarehouseService {
       },
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: transfer.id,
-          action: 'created',
-          performed_by_id: user?.id || null,
-          remarks: `Stock transfer ${transfer.transfer_number} requested from ${source.name} to ${destination.name}.`,
-          new_value: transfer,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'stock_transfer',
+      entityId: transfer.id,
+      action: 'stock_transfer_requested',
+      toStatus: transfer.status,
+      user,
+      remarks: `Stock transfer ${transfer.transfer_number} requested from ${source.name} to ${destination.name}.`,
+      newValue: {
+        transferNumber: transfer.transfer_number,
+        referenceNumber: transfer.transfer_number,
+        warehouseId: source.id,
+        warehouseName: source.name,
+        sourceWarehouseId: source.id,
+        sourceWarehouseName: source.name,
+        sourceWarehouseCode: source.code,
+        destinationWarehouseId: destination.id,
+        destinationWarehouseName: destination.name,
+        destinationWarehouseCode: destination.code,
+        reason: payload.reason || null,
+        status: transfer.status,
+        items: (transfer.items || []).map((it) => ({
+          itemId: it.item_id,
+          itemCode: it.item?.item_code || null,
+          sku: it.item?.item_code || null,
+          itemName: it.item?.item_name || 'Item',
+          requestedQuantity: Number(it.requested_quantity),
+        })),
+      },
+      req,
+    });
 
     return transfer;
   }
@@ -835,6 +953,7 @@ class WarehouseService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const stockChanges = [];
       // Check stock availability and reserve items
       for (const item of transfer.items) {
         const approvedQty = payload.approved_items?.find((p) => p.item_id === item.item_id)?.approved_quantity ?? item.requested_quantity;
@@ -878,9 +997,10 @@ class WarehouseService {
         });
 
         // Log StockMovement (reservation)
+        const movementNumber = generateSequenceNumber('MOV');
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: item.item_id,
             warehouse_id: transfer.source_warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_RESERVATION,
@@ -894,6 +1014,18 @@ class WarehouseService {
             performed_by_id: user?.id || null,
             remarks: `Stock reserved for transfer ${transfer.transfer_number}`,
           },
+        });
+
+        stockChanges.push({
+          itemId: item.item_id,
+          itemCode: stock?.item?.item_code || null,
+          sku: stock?.item?.item_code || null,
+          itemName: stock?.item?.item_name || 'Item',
+          approvedQuantity: approvedNum,
+          previousStock: available,
+          changeQuantity: -approvedNum,
+          updatedStock: newAvailable,
+          movementNumber,
         });
       }
 
@@ -923,25 +1055,36 @@ class WarehouseService {
         },
       });
 
+      await createAuditEntry(tx, {
+        entityType: 'stock_transfer',
+        entityId: id,
+        action: 'stock_transfer_approved',
+        fromStatus: transfer.status,
+        toStatus: TRANSFER_STATUS.APPROVED,
+        user,
+        remarks: `Stock transfer ${transfer.transfer_number} approved by ${actorDisplayName(user)} (${user.role}) from ${updated.source_warehouse?.name || 'Source'} to ${updated.destination_warehouse?.name || 'Destination'}.`,
+        oldValue: { status: transfer.status, transferNumber: transfer.transfer_number },
+        newValue: {
+          transferNumber: transfer.transfer_number,
+          referenceNumber: transfer.transfer_number,
+          warehouseId: updated.source_warehouse_id,
+          warehouseName: updated.source_warehouse?.name || null,
+          sourceWarehouseId: updated.source_warehouse_id,
+          sourceWarehouseName: updated.source_warehouse?.name || null,
+          destinationWarehouseId: updated.destination_warehouse_id,
+          destinationWarehouseName: updated.destination_warehouse?.name || null,
+          approverName: actorDisplayName(user),
+          approverRole: user.role,
+          reason: payload.remarks || transfer.reason || null,
+          status: TRANSFER_STATUS.APPROVED,
+          stockChanges,
+          items: stockChanges,
+        },
+        req,
+      });
+
       return updated;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: id,
-          action: 'approved',
-          performed_by_id: user.id,
-          remarks: `Stock transfer ${transfer.transfer_number} approved.`,
-          old_value: transfer,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -974,22 +1117,31 @@ class WarehouseService {
       remarks: payload.rejection_reason,
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: id,
-          action: 'rejected',
-          performed_by_id: user.id,
-          remarks: `Stock transfer ${transfer.transfer_number} rejected. Reason: ${payload.rejection_reason}`,
-          old_value: transfer,
-          new_value: updated,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'stock_transfer',
+      entityId: id,
+      action: 'stock_transfer_rejected',
+      fromStatus: transfer.status,
+      toStatus: TRANSFER_STATUS.REJECTED,
+      user,
+      remarks: `Stock transfer ${transfer.transfer_number} rejected by ${actorDisplayName(user)} (${user.role}). Reason: ${payload.rejection_reason}`,
+      oldValue: { status: transfer.status, transferNumber: transfer.transfer_number },
+      newValue: {
+        transferNumber: transfer.transfer_number,
+        referenceNumber: transfer.transfer_number,
+        warehouseId: transfer.source_warehouse_id,
+        warehouseName: transfer.source_warehouse?.name || null,
+        sourceWarehouseId: transfer.source_warehouse_id,
+        sourceWarehouseName: transfer.source_warehouse?.name || null,
+        destinationWarehouseId: transfer.destination_warehouse_id,
+        destinationWarehouseName: transfer.destination_warehouse?.name || null,
+        reason: payload.rejection_reason,
+        approverName: actorDisplayName(user),
+        approverRole: user.role,
+        status: TRANSFER_STATUS.REJECTED,
+      },
+      req,
+    });
 
     return updated;
   }
@@ -1005,6 +1157,7 @@ class WarehouseService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const stockChanges = [];
       for (const item of transfer.items) {
         const dispatchQty = payload.dispatched_items?.find((p) => p.item_id === item.item_id)?.dispatched_quantity ?? item.approved_quantity;
         const dispatchNum = Number(dispatchQty);
@@ -1076,13 +1229,15 @@ class WarehouseService {
         });
 
         // Stock movement: transfer out at source
+        const movementNumber = generateSequenceNumber('MOV');
+        const openingSourceTotal = Number(sourceStock.total_quantity);
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: item.item_id,
             warehouse_id: transfer.source_warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_TRANSFER_OUT,
-            opening_stock: Number(sourceStock.total_quantity),
+            opening_stock: openingSourceTotal,
             quantity_in: 0,
             quantity_out: dispatchNum,
             closing_stock: newSourceTotal,
@@ -1092,6 +1247,19 @@ class WarehouseService {
             performed_by_id: user?.id || null,
             remarks: `Dispatched in transfer ${transfer.transfer_number}`,
           },
+        });
+
+        stockChanges.push({
+          itemId: item.item_id,
+          itemCode: sourceStock?.item?.item_code || item.item?.item_code || null,
+          sku: sourceStock?.item?.item_code || item.item?.item_code || null,
+          itemName: sourceStock?.item?.item_name || item.item?.item_name || 'Item',
+          transferType: 'TRANSFER_OUT',
+          dispatchedQuantity: dispatchNum,
+          previousStock: openingSourceTotal,
+          changeQuantity: -dispatchNum,
+          updatedStock: newSourceTotal,
+          movementNumber,
         });
       }
 
@@ -1121,25 +1289,37 @@ class WarehouseService {
         },
       });
 
+      await createAuditEntry(tx, {
+        entityType: 'stock_transfer',
+        entityId: id,
+        action: 'stock_transfer_dispatched',
+        fromStatus: transfer.status,
+        toStatus: TRANSFER_STATUS.IN_TRANSIT,
+        user,
+        remarks: `Stock transfer ${transfer.transfer_number} dispatched from ${updated.source_warehouse?.name || 'Source'} to ${updated.destination_warehouse?.name || 'Destination'}.`,
+        oldValue: {
+          status: transfer.status,
+          transferNumber: transfer.transfer_number,
+          stockChanges: stockChanges.map((c) => ({ itemName: c.itemName, sku: c.sku, previousStock: c.previousStock })),
+        },
+        newValue: {
+          transferNumber: transfer.transfer_number,
+          referenceNumber: transfer.transfer_number,
+          warehouseId: updated.source_warehouse_id,
+          warehouseName: updated.source_warehouse?.name || null,
+          sourceWarehouseId: updated.source_warehouse_id,
+          sourceWarehouseName: updated.source_warehouse?.name || null,
+          destinationWarehouseId: updated.destination_warehouse_id,
+          destinationWarehouseName: updated.destination_warehouse?.name || null,
+          status: TRANSFER_STATUS.IN_TRANSIT,
+          stockChanges,
+          items: stockChanges,
+        },
+        req,
+      });
+
       return updated;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: id,
-          action: 'dispatched',
-          performed_by_id: user.id,
-          remarks: `Stock transfer ${transfer.transfer_number} dispatched.`,
-          old_value: transfer,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -1156,6 +1336,7 @@ class WarehouseService {
 
     const result = await prisma.$transaction(async (tx) => {
       let isPartial = false;
+      const stockChanges = [];
 
       for (const item of transfer.items) {
         const receivedQty = payload.received_items?.find((p) => p.item_id === item.item_id)?.received_quantity ?? item.dispatched_quantity;
@@ -1219,9 +1400,10 @@ class WarehouseService {
         });
 
         // Stock movement: transfer in at destination
+        const movementNumber = generateSequenceNumber('MOV');
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: item.item_id,
             warehouse_id: transfer.destination_warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_TRANSFER_IN,
@@ -1235,6 +1417,20 @@ class WarehouseService {
             performed_by_id: user?.id || null,
             remarks: `Received from transfer ${transfer.transfer_number}`,
           },
+        });
+
+        stockChanges.push({
+          itemId: item.item_id,
+          itemCode: destStock?.item?.item_code || item.item?.item_code || null,
+          sku: destStock?.item?.item_code || item.item?.item_code || null,
+          itemName: destStock?.item?.item_name || item.item?.item_name || 'Item',
+          transferType: 'TRANSFER_IN',
+          dispatchedQuantity: dispatchedNum,
+          receivedQuantity: receivedNum,
+          previousStock: openingStock,
+          changeQuantity: receivedNum,
+          updatedStock: newDestTotal,
+          movementNumber,
         });
 
         // If dispatched < approved, release unused reservation at source
@@ -1308,25 +1504,37 @@ class WarehouseService {
         },
       });
 
+      await createAuditEntry(tx, {
+        entityType: 'stock_transfer',
+        entityId: id,
+        action: 'stock_transfer_received',
+        fromStatus: transfer.status,
+        toStatus: finalStatus,
+        user,
+        remarks: `Stock transfer ${transfer.transfer_number} received at ${updated.destination_warehouse?.name || 'Destination'} (${finalStatus}).`,
+        oldValue: {
+          status: transfer.status,
+          transferNumber: transfer.transfer_number,
+          stockChanges: stockChanges.map((c) => ({ itemName: c.itemName, sku: c.sku, previousStock: c.previousStock })),
+        },
+        newValue: {
+          transferNumber: transfer.transfer_number,
+          referenceNumber: transfer.transfer_number,
+          warehouseId: updated.destination_warehouse_id,
+          warehouseName: updated.destination_warehouse?.name || null,
+          sourceWarehouseId: updated.source_warehouse_id,
+          sourceWarehouseName: updated.source_warehouse?.name || null,
+          destinationWarehouseId: updated.destination_warehouse_id,
+          destinationWarehouseName: updated.destination_warehouse?.name || null,
+          status: finalStatus,
+          stockChanges,
+          items: stockChanges,
+        },
+        req,
+      });
+
       return updated;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: id,
-          action: 'received',
-          performed_by_id: user.id,
-          remarks: `Stock transfer ${transfer.transfer_number} received (${result.status}).`,
-          old_value: transfer,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -1410,25 +1618,32 @@ class WarehouseService {
         },
       });
 
+      await createAuditEntry(tx, {
+        entityType: 'stock_transfer',
+        entityId: id,
+        action: 'stock_transfer_cancelled',
+        fromStatus: transfer.status,
+        toStatus: TRANSFER_STATUS.CANCELLED,
+        user,
+        remarks: `Stock transfer ${transfer.transfer_number} cancelled. Reason: ${payload.cancellation_reason}`,
+        oldValue: { status: transfer.status, transferNumber: transfer.transfer_number },
+        newValue: {
+          transferNumber: transfer.transfer_number,
+          referenceNumber: transfer.transfer_number,
+          warehouseId: updated.source_warehouse_id,
+          warehouseName: updated.source_warehouse?.name || null,
+          sourceWarehouseId: updated.source_warehouse_id,
+          sourceWarehouseName: updated.source_warehouse?.name || null,
+          destinationWarehouseId: updated.destination_warehouse_id,
+          destinationWarehouseName: updated.destination_warehouse?.name || null,
+          reason: payload.cancellation_reason,
+          status: TRANSFER_STATUS.CANCELLED,
+        },
+        req,
+      });
+
       return updated;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_transfer',
-          entity_id: id,
-          action: 'cancelled',
-          performed_by_id: user.id,
-          remarks: `Stock transfer ${transfer.transfer_number} cancelled.`,
-          old_value: transfer,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -1529,21 +1744,31 @@ class WarehouseService {
       },
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_adjustment',
-          entity_id: adjustment.id,
-          action: 'requested',
-          performed_by_id: user?.id || null,
-          remarks: `Stock adjustment ${adjustment.adjustment_number} requested for ${warehouse.name}.`,
-          new_value: adjustment,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'stock_adjustment',
+      entityId: adjustment.id,
+      action: 'stock_adjustment_requested',
+      toStatus: adjustment.status,
+      user,
+      remarks: `Stock adjustment ${adjustment.adjustment_number} requested at ${warehouse.name} (${payload.reason}).`,
+      newValue: {
+        adjustmentNumber: adjustment.adjustment_number,
+        referenceNumber: adjustment.adjustment_number,
+        warehouseId: warehouse.id,
+        warehouseName: warehouse.name,
+        warehouseCode: warehouse.code,
+        adjustmentType: payload.reason,
+        reason: payload.reason,
+        status: adjustment.status,
+        stockChanges: itemSnapshots.map((it) => ({
+          itemId: it.item_id,
+          previousStock: it.previous_quantity,
+          changeQuantity: it.adjustment_quantity,
+          updatedStock: it.new_quantity,
+        })),
+      },
+      req,
+    });
 
     return adjustment;
   }
@@ -1563,6 +1788,7 @@ class WarehouseService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const stockChanges = [];
       for (const it of adjustment.items) {
         const stock = await tx.warehouseStock.findUnique({
           where: {
@@ -1625,9 +1851,10 @@ class WarehouseService {
           },
         });
 
+        const movementNumber = generateSequenceNumber('MOV');
         await tx.stockMovement.create({
           data: {
-            movement_number: generateSequenceNumber('MOV'),
+            movement_number: movementNumber,
             item_id: it.item_id,
             warehouse_id: adjustment.warehouse_id,
             movement_type: MOVEMENT_TYPE.STOCK_ADJUSTMENT,
@@ -1641,6 +1868,18 @@ class WarehouseService {
             performed_by_id: user?.id || null,
             remarks: `Adjustment approved: ${adjustment.reason}`,
           },
+        });
+
+        stockChanges.push({
+          itemId: it.item_id,
+          itemCode: stock?.item?.item_code || it.item?.item_code || null,
+          sku: stock?.item?.item_code || it.item?.item_code || null,
+          itemName: stock?.item?.item_name || it.item?.item_name || 'Item',
+          adjustmentType: adjustment.reason,
+          previousStock: currentTotal,
+          changeQuantity: adjQty,
+          updatedStock: newTotal,
+          movementNumber,
         });
       }
 
@@ -1658,25 +1897,40 @@ class WarehouseService {
         },
       });
 
+      await createAuditEntry(tx, {
+        entityType: 'stock_adjustment',
+        entityId: id,
+        action: 'stock_adjustment_approved',
+        fromStatus: adjustment.status,
+        toStatus: ADJUSTMENT_STATUS.APPROVED,
+        user,
+        remarks: `Stock adjustment ${adjustment.adjustment_number} approved by ${actorDisplayName(user)} (${user.role}) at ${updated.warehouse?.name || 'Warehouse'} (${adjustment.reason}).`,
+        oldValue: {
+          status: adjustment.status,
+          adjustmentNumber: adjustment.adjustment_number,
+          stockChanges: stockChanges.map((c) => ({ itemName: c.itemName, sku: c.sku, previousStock: c.previousStock })),
+        },
+        newValue: {
+          adjustmentNumber: adjustment.adjustment_number,
+          referenceNumber: adjustment.adjustment_number,
+          warehouseId: adjustment.warehouse_id,
+          warehouseName: updated.warehouse?.name || null,
+          warehouseCode: updated.warehouse?.code || null,
+          adjustmentType: adjustment.reason,
+          reason: payload.remarks || adjustment.reason,
+          approverName: actorDisplayName(user),
+          approverRole: user.role,
+          approvedById: user.id,
+          requestedById: adjustment.requested_by_id || null,
+          status: ADJUSTMENT_STATUS.APPROVED,
+          stockChanges,
+          items: stockChanges,
+        },
+        req,
+      });
+
       return updated;
     });
-
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_adjustment',
-          entity_id: id,
-          action: 'approved',
-          performed_by_id: user.id,
-          remarks: `Stock adjustment ${adjustment.adjustment_number} approved.`,
-          old_value: adjustment,
-          new_value: result,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
 
     return result;
   }
@@ -1700,22 +1954,28 @@ class WarehouseService {
       rejection_reason: payload.rejection_reason,
     });
 
-    try {
-      await prisma.auditLog.create({
-        data: {
-          entity_type: 'stock_adjustment',
-          entity_id: id,
-          action: 'rejected',
-          performed_by_id: user.id,
-          remarks: `Stock adjustment ${adjustment.adjustment_number} rejected. Reason: ${payload.rejection_reason}`,
-          old_value: adjustment,
-          new_value: updated,
-          ip_address: req?.ip || null,
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
+    await createAuditEntrySafely(prisma, {
+      entityType: 'stock_adjustment',
+      entityId: id,
+      action: 'stock_adjustment_rejected',
+      fromStatus: adjustment.status,
+      toStatus: ADJUSTMENT_STATUS.REJECTED,
+      user,
+      remarks: `Stock adjustment ${adjustment.adjustment_number} rejected by ${actorDisplayName(user)} (${user.role}). Reason: ${payload.rejection_reason}`,
+      oldValue: { status: adjustment.status, adjustmentNumber: adjustment.adjustment_number },
+      newValue: {
+        adjustmentNumber: adjustment.adjustment_number,
+        referenceNumber: adjustment.adjustment_number,
+        warehouseId: adjustment.warehouse_id,
+        warehouseName: adjustment.warehouse?.name || null,
+        adjustmentType: adjustment.reason,
+        reason: payload.rejection_reason,
+        approverName: actorDisplayName(user),
+        approverRole: user.role,
+        status: ADJUSTMENT_STATUS.REJECTED,
+      },
+      req,
+    });
 
     return updated;
   }

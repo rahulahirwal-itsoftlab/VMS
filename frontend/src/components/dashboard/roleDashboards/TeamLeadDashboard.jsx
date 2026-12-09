@@ -294,6 +294,14 @@ const TeamLeadDashboard = () => {
               Invoices routed to Team Lead for approval (<code className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-[#0090B8]">PENDING_TEAM_LEAD</code>)
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => navigate("/approvals?tab=invoices")}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-[#0090B8] hover:bg-sky-50 dark:hover:bg-slate-800 transition cursor-pointer"
+          >
+            Open Invoice Approvals
+            <ArrowRight size={14} />
+          </button>
         </div>
 
         {safeNumber(pending.pendingInvoiceApprovals) === 0 ? (

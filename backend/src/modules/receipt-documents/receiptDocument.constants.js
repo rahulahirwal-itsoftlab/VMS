@@ -3,6 +3,7 @@ export const RECEIPT_STATUS = {
   SUBMITTED: 'SUBMITTED',
   PENDING_VERIFICATION: 'PENDING_VERIFICATION',
   UNDER_REVIEW: 'UNDER_REVIEW',
+  ON_HOLD: 'ON_HOLD',
   PARTIALLY_ACCEPTED: 'PARTIALLY_ACCEPTED',
   ACCEPTED: 'ACCEPTED',
   REJECTED: 'REJECTED',
@@ -21,6 +22,10 @@ export const OPEN_IN_PROGRESS_RECEIPT_STATUSES = [
   'pending_verification',
   RECEIPT_STATUS.UNDER_REVIEW,
   'under_review',
+  RECEIPT_STATUS.ON_HOLD,
+  'on_hold',
+  'HOLD',
+  'hold',
   RECEIPT_STATUS.RETURNED_FOR_CORRECTION,
   'returned_for_correction',
 ];
@@ -28,6 +33,8 @@ export const OPEN_IN_PROGRESS_RECEIPT_STATUSES = [
 export const ACCEPTED_RECEIPT_STATUSES = [
   RECEIPT_STATUS.ACCEPTED,
   'accepted',
+  'APPROVED',
+  'approved',
   RECEIPT_STATUS.PARTIALLY_ACCEPTED,
   'partially_accepted',
   'completed',
@@ -47,6 +54,10 @@ export const VERIFIABLE_RECEIPT_STATUSES = [
   'pending_verification',
   RECEIPT_STATUS.UNDER_REVIEW,
   'under_review',
+  RECEIPT_STATUS.ON_HOLD,
+  'on_hold',
+  'HOLD',
+  'hold',
 ];
 
 export const GOODS_CONDITION = {
@@ -96,6 +107,7 @@ export const RECEIPT_MAX_FILES_PER_UPLOAD = 10;
 export const normalizeReceiptStatus = (status) => {
   const s = String(status || '').trim().toUpperCase();
   if (s === 'COMPLETED') return RECEIPT_STATUS.ACCEPTED;
+  if (s === 'HOLD') return RECEIPT_STATUS.ON_HOLD;
   if (RECEIPT_STATUS[s]) return RECEIPT_STATUS[s];
   return s || RECEIPT_STATUS.DRAFT;
 };

@@ -11,6 +11,7 @@ import {
   getCurrentApprovalLevel,
   getRequiredInvoiceApprovalRole,
 } from '../../utils/approval-helper.js';
+import { getRequiredPaymentApprovalRole } from '../payments/payment.service.js';
 import prisma from '../../config/prisma.js';
 import { compareThreeWayDocuments } from './matching.utils.js';
 
@@ -443,9 +444,17 @@ class MatchingService {
           deleted_at: null,
           status: { notIn: ['rejected', 'REJECTED', 'cancelled', 'CANCELLED'] },
         },
-        orderBy: [{ status: 'desc' }, { created_at: 'desc' }],
+        orderBy: { created_at: 'desc' },
         include: { items: { orderBy: { created_at: 'asc' } }, purchase_order: true },
       });
+      const verifiedGrns = rawGrns.filter((g) =>
+        ['ACCEPTED', 'APPROVED', 'PARTIALLY_ACCEPTED', 'COMPLETED'].includes(
+          String(g.status || '').trim().toUpperCase(),
+        ),
+      );
+      if (verifiedGrns.length > 0) {
+        rawGrns = verifiedGrns;
+      }
     }
 
     // Prevent the same GRN from being consumed by two different active invoices
@@ -548,6 +557,9 @@ class MatchingService {
       grn: primaryGrn,
       grns,
       deliveryChallan,
+      options: {
+        allowWithoutDeliveryChallan: !deliveryChallan,
+      },
     });
     const matchFlags = deriveMatchFlags(comparison);
     const now = new Date();
@@ -653,6 +665,12 @@ class MatchingService {
             ? { status: previousMatch.status, unmatched_fields: previousMatch.unmatched_fields }
             : null,
           new_value: {
+            invoiceId: invoice.id,
+            invoiceNumber: invoice.invoice_number,
+            referenceNumber: invoice.invoice_number,
+            poNumber: updatedInvoice?.purchase_order?.po_number || invoice.purchase_order?.po_number || null,
+            vendorName: updatedInvoice?.vendor?.name || invoice.vendor?.name || null,
+            matchPercentage: comparison.match_percentage,
             status: comparison.status,
             summary: comparison.summary,
             unmatched_fields: comparison.unmatched_fields,
@@ -707,7 +725,8 @@ class MatchingService {
 
       if (
         invoice.status !== INVOICE_STATUS.PENDING_THREE_WAY_MATCH &&
-        invoice.status !== INVOICE_STATUS.SUBMITTED
+        invoice.status !== INVOICE_STATUS.SUBMITTED &&
+        invoice.status !== INVOICE_STATUS.ON_HOLD
       ) {
         throw new ApiError(
           400,
@@ -774,6 +793,7 @@ class MatchingService {
         INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
         INVOICE_STATUS.PENDING_ADMIN_REVIEW,
         INVOICE_STATUS.SUBMITTED,
+        INVOICE_STATUS.ON_HOLD,
       ].includes(invoice.status)
     ) {
       throw new ApiError(
@@ -916,14 +936,33 @@ class MatchingService {
     const now = new Date();
     const previousInvoiceStatus =
       match.invoice?.status || INVOICE_STATUS.PENDING_ADMIN_REVIEW;
-    const invoiceAmount = Number(
-      match.invoice?.invoice_total || match.invoice?.amount || 0,
+    const invoiceTotal = Number(match.invoice?.invoice_total || match.invoice?.amount || 0);
+    const paidAmount = Number(match.invoice?.paid_amount || 0);
+    const remainingAmount =
+      match.invoice?.remaining_amount !== null && match.invoice?.remaining_amount !== undefined
+        ? Number(match.invoice.remaining_amount)
+        : Math.max(0, invoiceTotal - paidAmount);
+    const payableAmount = remainingAmount > 0 ? remainingAmount : invoiceTotal;
+    const currency = match.invoice?.currency || 'INR';
+    const requiredApprovalRole = getRequiredPaymentApprovalRole(payableAmount, currency);
+    const nextInvoiceStatus = INVOICE_STATUS.PENDING_PAYMENT;
+    const nextApprovalLevel = requiredApprovalRole;
+
+    const { default: paymentApprovalService } = await import(
+      '../payment-approvals/payment-approval.service.js'
     );
-    const requiredApprovalRole = getRequiredInvoiceApprovalRole(invoiceAmount);
-    const nextInvoiceStatus = getNextApprovalStatus(invoiceAmount, INVOICE_STATUS.PENDING_THREE_WAY_MATCH);
-    const nextApprovalLevel = getCurrentApprovalLevel(nextInvoiceStatus);
 
     return matchingRepository.transaction(async (tx) => {
+      if (typeof tx.threeWayMatch?.findUnique === 'function') {
+        const freshMatch = await tx.threeWayMatch.findUnique({
+          where: { id: matchId },
+          select: { admin_review_status: true },
+        });
+        if (freshMatch && freshMatch.admin_review_status !== ADMIN_REVIEW_STATUS.PENDING) {
+          throw new ApiError(400, 'This matching report has already been reviewed.');
+        }
+      }
+
       await tx.threeWayMatch.update({
         where: { id: matchId },
         data: {
@@ -948,6 +987,15 @@ class MatchingService {
         include: { vendor: true, purchase_order: true },
       });
 
+      const approvalResult = await paymentApprovalService.createPaymentApprovalForInvoice(
+        updatedInvoice,
+        user,
+        tx,
+        matchId,
+      );
+      const createdApproval = approvalResult?.approval || null;
+      const assignedApprover = approvalResult?.approver || null;
+
       await tx.auditLog.create({
         data: {
           entity_type: 'three_way_match',
@@ -956,9 +1004,17 @@ class MatchingService {
           from_status: previousInvoiceStatus,
           to_status: nextInvoiceStatus,
           performed_by_id: user.id,
-          remarks: `Three-way matching approved; routed to ${nextApprovalLevel || nextInvoiceStatus}. Remarks: ${remarks || 'None'}`,
+          remarks: `Three-way matching verified; Payment Approval (${requiredApprovalRole}) created for ${currency} ${payableAmount.toLocaleString('en-IN')}. Remarks: ${remarks || 'None'}`,
           old_value: { match_status: match.status, invoice_status: previousInvoiceStatus },
           new_value: {
+            invoiceId: match.invoice_id,
+            invoiceNumber: updatedInvoice?.invoice_number || null,
+            referenceNumber: updatedInvoice?.invoice_number || match.invoice_id,
+            poNumber: updatedInvoice?.purchase_order?.po_number || null,
+            vendorName: updatedInvoice?.vendor?.name || null,
+            payableAmount,
+            requiredApprovalRole,
+            paymentApprovalId: createdApproval?.id || null,
             match_review_status: ADMIN_REVIEW_STATUS.APPROVED,
             invoice_status: nextInvoiceStatus,
             current_approval_level: nextApprovalLevel,
@@ -968,21 +1024,59 @@ class MatchingService {
         },
       });
 
-      if (nextApprovalLevel) {
+      if (createdApproval && !approvalResult?.alreadyExisted) {
+        await tx.auditLog.create({
+          data: {
+            entity_type: 'payment_approval',
+            entity_id: createdApproval.id,
+            action: 'payment_approval_assigned',
+            from_status: previousInvoiceStatus,
+            to_status: createdApproval.status || 'PENDING',
+            performed_by_id: user.id,
+            remarks: `Payment approval for Invoice ${updatedInvoice?.invoice_number || match.invoice_id} (${currency} ${payableAmount.toLocaleString('en-IN')}) assigned to ${requiredApprovalRole}.`,
+            new_value: {
+              approvalId: createdApproval.id,
+              invoiceId: match.invoice_id,
+              invoiceNumber: updatedInvoice?.invoice_number || null,
+              referenceNumber: updatedInvoice?.invoice_number || createdApproval.id,
+              poNumber: updatedInvoice?.purchase_order?.po_number || null,
+              vendorName: updatedInvoice?.vendor?.name || null,
+              amount: payableAmount,
+              requiredRole: requiredApprovalRole,
+              approverId: assignedApprover?.id || createdApproval.approver_id,
+              status: createdApproval.status || 'PENDING',
+            },
+            ip_address: req?.ip || null,
+            user_agent: req?.headers?.['user-agent'] || null,
+          },
+        });
+      }
+
+      if (createdApproval && assignedApprover && typeof notificationService.notifyPaymentApprovalAssigned === 'function') {
+        await notificationService.notifyPaymentApprovalAssigned(
+          {
+            ...createdApproval,
+            invoice: updatedInvoice,
+            vendor: updatedInvoice?.vendor,
+          },
+          assignedApprover,
+          tx,
+        );
+      } else if (nextApprovalLevel) {
         await notificationService.notifyInvoiceNextLevel(updatedInvoice, nextApprovalLevel, {
           requestedBy: actorName(user),
           matchingResult: match.status,
+          paymentApprovalId: createdApproval?.id || null,
         }, tx);
-      } else {
-        notificationService
-          .notifyInvoiceStatusChange(updatedInvoice, nextInvoiceStatus, user.role)
-          .catch(() => {});
       }
 
       return {
-        message: `Matching report approved. Invoice moved to ${nextInvoiceStatus} for approval.`,
+        message: `Matching verified. Payment Approval created and assigned to ${requiredApprovalRole} for ${currency} ${payableAmount.toLocaleString('en-IN')}.`,
         nextStatus: nextInvoiceStatus,
         currentApprovalLevel: nextApprovalLevel,
+        requiredApprovalRole,
+        paymentApproval: createdApproval,
+        invoice: updatedInvoice,
       };
     });
   }
@@ -1011,6 +1105,16 @@ class MatchingService {
       match.invoice?.status || INVOICE_STATUS.PENDING_THREE_WAY_MATCH;
 
     return matchingRepository.transaction(async (tx) => {
+      if (typeof tx.threeWayMatch?.findUnique === 'function') {
+        const freshMatch = await tx.threeWayMatch.findUnique({
+          where: { id: matchId },
+          select: { admin_review_status: true },
+        });
+        if (freshMatch && freshMatch.admin_review_status !== ADMIN_REVIEW_STATUS.PENDING) {
+          throw new ApiError(400, 'This matching report has already been reviewed.');
+        }
+      }
+
       await tx.threeWayMatch.update({
         where: { id: matchId },
         data: {
@@ -1103,6 +1207,16 @@ class MatchingService {
       match.invoice?.status || INVOICE_STATUS.PENDING_THREE_WAY_MATCH;
 
     return matchingRepository.transaction(async (tx) => {
+      if (typeof tx.threeWayMatch?.findUnique === 'function') {
+        const freshMatch = await tx.threeWayMatch.findUnique({
+          where: { id: matchId },
+          select: { admin_review_status: true },
+        });
+        if (freshMatch && freshMatch.admin_review_status !== ADMIN_REVIEW_STATUS.PENDING) {
+          throw new ApiError(400, 'This matching report has already been reviewed.');
+        }
+      }
+
       await tx.threeWayMatch.update({
         where: { id: matchId },
         data: {

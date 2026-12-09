@@ -1,5 +1,5 @@
 import React from "react";
-import { TrendingUp, TrendingDown, ArrowRight, MoreHorizontal } from "lucide-react";
+import { TrendingUp, TrendingDown, ArrowRight, MoreHorizontal, Info } from "lucide-react";
 import { Link } from "react-router-dom";
 
 const StatCard = ({
@@ -8,6 +8,7 @@ const StatCard = ({
   subtitle,
   change,
   isPositive = true,
+  infoTooltip = null,
   actionLink,
   actionText = "View details",
   color = "bg-[#0090B8]",
@@ -34,12 +35,32 @@ const StatCard = ({
             <span className="min-w-0 break-words text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {title}
             </span>
-            <button
-              type="button"
-              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <MoreHorizontal size={18} />
-            </button>
+            {infoTooltip ? (
+              <div className="relative group/info shrink-0">
+                <button
+                  type="button"
+                  aria-label={infoTooltip}
+                  title={infoTooltip}
+                  className="text-slate-400 hover:text-[#0090B8] dark:hover:text-cyan-400 transition-colors p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0090B8]"
+                >
+                  <Info size={16} />
+                </button>
+                <div
+                  role="tooltip"
+                  className="pointer-events-none hidden group-hover/info:block group-focus-within/info:block absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-slate-800 px-3 py-2 text-[11px] font-medium leading-relaxed text-white shadow-lg"
+                >
+                  {infoTooltip}
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label="More options"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <MoreHorizontal size={18} />
+              </button>
+            )}
           </div>
 
           <div className="mt-4 flex min-w-0 flex-wrap items-baseline gap-3">
@@ -51,8 +72,18 @@ const StatCard = ({
               {value}
             </h2>
             {change && (
-              <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                <TrendingUp size={13} className="text-emerald-500 dark:text-emerald-400" />
+              <span
+                className={`inline-flex min-w-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-bold border ${
+                  isPositive
+                    ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                    : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-500/20"
+                }`}
+              >
+                {isPositive ? (
+                  <TrendingUp size={13} className="text-emerald-500 dark:text-emerald-400" />
+                ) : (
+                  <TrendingDown size={13} className="text-amber-500 dark:text-amber-400" />
+                )}
                 <span className="break-words" style={wrappingStyle}>{change}</span>
               </span>
             )}

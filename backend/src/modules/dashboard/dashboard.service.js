@@ -173,6 +173,21 @@ class DashboardService {
       dashboardRepository.getRecentActivityInRange(filters, 8),
     ]);
 
+    const totalExpenditure = Number(
+      payments?.totalExpenditure ??
+        payments?.successfulAmount ??
+        payments?.recognizedRevenue ??
+        0,
+    );
+    const previousExpenditure = Number(payments?.previousPeriodExpenditure ?? 0);
+    const hasExpenditureComparison = previousExpenditure > 0;
+    const percentChange = hasExpenditureComparison
+      ? Math.round(
+          ((totalExpenditure - previousExpenditure) / previousExpenditure) *
+            1000,
+        ) / 10
+      : null;
+
     return {
       filters: {
         preset: filters.preset,
@@ -188,13 +203,24 @@ class DashboardService {
         invoices,
         payments,
         threeWayMatching,
+        expenditure: {
+          total: totalExpenditure,
+          previousPeriodTotal: previousExpenditure,
+          percentChange,
+          hasComparison: hasExpenditureComparison,
+          paymentCount: Number(payments?.success ?? 0),
+          pendingAmount: Number(payments?.pendingAmount ?? 0),
+          failedAmount: Number(payments?.failedAmount ?? 0),
+          currency: "INR",
+        },
         revenue: {
-          recognized: payments.recognizedRevenue,
+          recognized: totalExpenditure,
           pendingAmount: payments.pendingAmount,
           failedAmount: payments.failedAmount,
         },
       },
       trends: {
+        expenditure: revenueTrend,
         revenue: revenueTrend,
         vendorGrowth,
         purchaseOrders: purchaseOrderTrend,

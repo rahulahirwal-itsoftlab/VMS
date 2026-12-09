@@ -29,6 +29,7 @@ export const RECEIPT_STATUS_OPTIONS = [
   { value: 'SUBMITTED', label: 'Submitted' },
   { value: 'PENDING_VERIFICATION', label: 'Pending Verification' },
   { value: 'UNDER_REVIEW', label: 'Under Review' },
+  { value: 'ON_HOLD', label: 'On Hold' },
   { value: 'PARTIALLY_ACCEPTED', label: 'Partially Accepted' },
   { value: 'ACCEPTED', label: 'Accepted' },
   { value: 'REJECTED', label: 'Rejected' },
@@ -150,6 +151,11 @@ export const approveReceiptDocument = async (id, payload) => {
 
 export const rejectReceiptDocument = async (id, payload) => {
   const res = await api.post(`/v1/receipt-documents/${id}/reject`, payload, requestConfig());
+  return res.data?.data;
+};
+
+export const holdReceiptDocument = async (id, payload) => {
+  const res = await api.post(`/v1/receipt-documents/${id}/hold`, payload, requestConfig());
   return res.data?.data;
 };
 

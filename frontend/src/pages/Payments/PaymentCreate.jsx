@@ -248,8 +248,12 @@ const PaymentCreate = () => {
         referenceNo: formData.referenceNo,
         notes: formData.notes,
       };
-      await createPayment(payload);
-      toast.success("Payment request recorded successfully!");
+      const created = await createPayment(payload);
+      toast.success(
+        created?.status === "PENDING"
+          ? "Payment request submitted for Finance approval & release!"
+          : "Payment processed and recorded successfully!"
+      );
       if (isStoreContinuation) {
         await loadInvoices();
         setFormData((prev) => ({ ...prev, paymentMethod: "", referenceNo: "", notes: "" }));
@@ -258,7 +262,12 @@ const PaymentCreate = () => {
       }
     } catch (err) {
       console.error(err);
-      toast.error(err?.response?.data?.message || "Failed to record payment");
+      const data = err?.response?.data || {};
+      const fieldMsg = data?.errors?.referenceNo?.[0];
+      if (fieldMsg) {
+        setValidationErrors([{ field: "referenceNo", label: "Transaction Reference / UTR", message: fieldMsg }]);
+      }
+      toast.error(fieldMsg || data?.message || "Failed to record payment");
     } finally {
       setSubmitting(false);
     }
@@ -576,6 +585,7 @@ const PaymentCreate = () => {
                       <option value="">Select Payment Method</option>
                       <option value="NEFT">NEFT</option>
                       <option value="RTGS">RTGS</option>
+                      <option value="IMPS">IMPS</option>
                       <option value="UPI">UPI</option>
                       <option value="CHEQUE">CHEQUE</option>
                     </select>
@@ -583,16 +593,19 @@ const PaymentCreate = () => {
 
                   <div className="md:col-span-2">
                     <label className="block text-sm font-medium text-slate-700 mb-2">
-                      Reference / Transaction ID (Cheque / UTR No.)
+                      Reference / Transaction ID (UTR / RRN / Cheque No.)
                     </label>
                     <input
                       type="text"
                       name="referenceNo"
                       value={formData.referenceNo}
                       onChange={handleChange}
-                      placeholder="e.g. UTR123456789 or Cheque reference"
-                      className={input}
+                      placeholder="Enter bank UTR, 12-digit UPI/IMPS RRN, or Cheque reference"
+                      className={`${input} font-mono ${fieldErrorClass(errorsByField.referenceNo)}`}
                     />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      UPI/IMPS: 12-digit RRN or 10–35 char gateway ref; NEFT: 10–25 chars; RTGS: 12–25 chars; Cheque: 6–12 digits.
+                    </p>
                   </div>
                 </div>
               )}

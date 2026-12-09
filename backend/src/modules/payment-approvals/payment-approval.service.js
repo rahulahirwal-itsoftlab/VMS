@@ -12,6 +12,7 @@ import {
 // ─── Approval Status Constants ────────────────────────────────────────────────
 export const PAYMENT_APPROVAL_STATUS = {
   PENDING:  'PENDING',
+  ON_HOLD:  'ON_HOLD',
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
 };
@@ -23,6 +24,7 @@ export const APPROVAL_ACTIONS = {
   NOTIFICATION_SENT: 'NOTIFICATION_SENT',
   APPROVED:          'APPROVED',
   REJECTED:          'REJECTED',
+  ON_HOLD:           'ON_HOLD',
 };
 
 /**
@@ -190,7 +192,13 @@ class PaymentApprovalService {
     // ── Amount & Role Determination ──────────────────────────────────────────
     // Use invoice_total as the authoritative payable amount (set from line items).
     // Fall back to invoice.amount (the original amount field) if invoice_total is missing.
-    const amount = Number(invoice.invoice_total || invoice.amount || 0);
+    const invoiceTotal = Number(invoice.invoice_total || invoice.amount || 0);
+    const paidAmount = Number(invoice.paid_amount || 0);
+    const remainingAmount =
+      invoice.remaining_amount !== null && invoice.remaining_amount !== undefined
+        ? Number(invoice.remaining_amount)
+        : Math.max(0, invoiceTotal - paidAmount);
+    const amount = remainingAmount > 0 ? remainingAmount : invoiceTotal;
     const currency = invoice.currency || 'INR';
 
     if (amount <= 0) {
@@ -491,8 +499,9 @@ class PaymentApprovalService {
     const approval = await paymentApprovalRepository.findById(approvalId);
     if (!approval) throw new ApiError(404, 'Payment Approval not found.');
 
-    if (approval.status !== PAYMENT_APPROVAL_STATUS.PENDING) {
-      throw new ApiError(400, `This approval is already ${approval.status}. Only PENDING approvals can be approved.`);
+    const previousStatus = approval.status;
+    if (![PAYMENT_APPROVAL_STATUS.PENDING, PAYMENT_APPROVAL_STATUS.ON_HOLD].includes(previousStatus)) {
+      throw new ApiError(400, `This approval is already ${approval.status}. Only PENDING or ON_HOLD approvals can be approved.`);
     }
 
     // Role-based authorization assertion (Step 8):
@@ -575,10 +584,21 @@ class PaymentApprovalService {
           entity_type:     'payment_approval',
           entity_id:       approvalId,
           action:          'payment_approval_approved',
-          from_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          from_status:     previousStatus,
           to_status:       PAYMENT_APPROVAL_STATUS.APPROVED,
           performed_by_id: user.id,
           remarks:         finalRemarks,
+          new_value: {
+            approvalId,
+            paymentId: approval.payment_id || null,
+            invoiceId: approval.invoice_id || null,
+            invoiceNumber: approval.invoice?.invoice_number || null,
+            referenceNumber: approval.payment?.payment_number || approval.invoice?.invoice_number || approvalId,
+            vendorName: approval.invoice?.vendor?.name || null,
+            amount: Number(approval.amount || 0),
+            approverRole: user.role,
+            status: PAYMENT_APPROVAL_STATUS.APPROVED,
+          },
         },
       });
 
@@ -589,7 +609,7 @@ class PaymentApprovalService {
           payment_id:          approval.payment_id,
           invoice_id:          approval.invoice_id,
           action:              APPROVAL_ACTIONS.APPROVED,
-          previous_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          previous_status:     previousStatus,
           new_status:          PAYMENT_APPROVAL_STATUS.APPROVED,
           performed_by_id:     user.id,
           remarks:             finalRemarks,
@@ -620,8 +640,9 @@ class PaymentApprovalService {
     const approval = await paymentApprovalRepository.findById(approvalId);
     if (!approval) throw new ApiError(404, 'Payment Approval not found.');
 
-    if (approval.status !== PAYMENT_APPROVAL_STATUS.PENDING) {
-      throw new ApiError(400, `This approval is already ${approval.status}. Only PENDING approvals can be rejected.`);
+    const previousStatus = approval.status;
+    if (![PAYMENT_APPROVAL_STATUS.PENDING, PAYMENT_APPROVAL_STATUS.ON_HOLD].includes(previousStatus)) {
+      throw new ApiError(400, `This approval is already ${approval.status}. Only PENDING or ON_HOLD approvals can be rejected.`);
     }
 
     // Role-based authorization assertion
@@ -679,10 +700,22 @@ class PaymentApprovalService {
           entity_type:     'payment_approval',
           entity_id:       approvalId,
           action:          'payment_approval_rejected',
-          from_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          from_status:     previousStatus,
           to_status:       PAYMENT_APPROVAL_STATUS.REJECTED,
           performed_by_id: user.id,
           remarks:         `Rejected: ${cleanReason}`,
+          new_value: {
+            approvalId,
+            paymentId: approval.payment_id || null,
+            invoiceId: approval.invoice_id || null,
+            invoiceNumber: approval.invoice?.invoice_number || null,
+            referenceNumber: approval.payment?.payment_number || approval.invoice?.invoice_number || approvalId,
+            vendorName: approval.invoice?.vendor?.name || null,
+            amount: Number(approval.amount || 0),
+            reason: cleanReason,
+            approverRole: user.role,
+            status: PAYMENT_APPROVAL_STATUS.REJECTED,
+          },
         },
       });
 
@@ -693,7 +726,7 @@ class PaymentApprovalService {
           payment_id:          approval.payment_id,
           invoice_id:          approval.invoice_id,
           action:              APPROVAL_ACTIONS.REJECTED,
-          previous_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          previous_status:     previousStatus,
           new_status:          PAYMENT_APPROVAL_STATUS.REJECTED,
           performed_by_id:     user.id,
           remarks:             cleanReason,
@@ -705,6 +738,96 @@ class PaymentApprovalService {
     const fullApproval = await paymentApprovalRepository.findById(approvalId);
     notificationService.notifyPaymentApprovalResult(fullApproval, 'REJECTED', user).catch(() => {});
 
+    return decorateApproval(fullApproval);
+  }
+
+  /**
+   * Put a PENDING PaymentApproval ON_HOLD for review or clarification.
+   */
+  async holdPaymentApproval(approvalId, user, holdReason = '') {
+    if (!holdReason?.trim()) {
+      throw new ApiError(400, 'Hold remarks are required to place a payment approval on hold.');
+    }
+
+    const approval = await paymentApprovalRepository.findById(approvalId);
+    if (!approval) throw new ApiError(404, 'Payment Approval not found.');
+
+    if (approval.status !== PAYMENT_APPROVAL_STATUS.PENDING) {
+      throw new ApiError(400, `This approval is currently ${approval.status}. Only PENDING approvals can be placed on hold.`);
+    }
+
+    if (user.role === ROLES.CASE_MANAGER) {
+      throw new ApiError(403, 'Case Managers are not authorized to hold payment requests.');
+    }
+
+    const isAuthorizedApprover =
+      user.role === ROLES.SUPER_ADMIN ||
+      approval.approver_id === user.id ||
+      approval.required_role === user.role;
+
+    if (!isAuthorizedApprover) {
+      throw new ApiError(403, `You are not authorized to hold this payment request. Required role: ${approval.required_role}, Your role: ${user.role}.`);
+    }
+
+    const cleanReason = holdReason.trim();
+
+    await paymentApprovalRepository.transaction(async (tx) => {
+      await tx.paymentApproval.update({
+        where: { id: approvalId },
+        data: {
+          status: PAYMENT_APPROVAL_STATUS.ON_HOLD,
+          remarks: cleanReason,
+        },
+      });
+
+      await tx.invoice.update({
+        where: { id: approval.invoice_id },
+        data: {
+          status: 'ON_HOLD',
+          updated_by_id: user.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          entity_type:     'payment_approval',
+          entity_id:       approvalId,
+          action:          'payment_approval_held',
+          from_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          to_status:       PAYMENT_APPROVAL_STATUS.ON_HOLD,
+          performed_by_id: user.id,
+          remarks:         `Put On Hold: ${cleanReason}`,
+          new_value: {
+            approvalId,
+            paymentId: approval.payment_id || null,
+            invoiceId: approval.invoice_id || null,
+            invoiceNumber: approval.invoice?.invoice_number || null,
+            referenceNumber: approval.payment?.payment_number || approval.invoice?.invoice_number || approvalId,
+            vendorName: approval.invoice?.vendor?.name || null,
+            amount: Number(approval.amount || 0),
+            reason: cleanReason,
+            approverRole: user.role,
+            status: PAYMENT_APPROVAL_STATUS.ON_HOLD,
+          },
+        },
+      });
+
+      await tx.paymentApprovalHistory.create({
+        data: {
+          payment_approval_id: approvalId,
+          payment_id:          approval.payment_id,
+          invoice_id:          approval.invoice_id,
+          action:              APPROVAL_ACTIONS.ON_HOLD,
+          previous_status:     PAYMENT_APPROVAL_STATUS.PENDING,
+          new_status:          PAYMENT_APPROVAL_STATUS.ON_HOLD,
+          performed_by_id:     user.id,
+          remarks:             cleanReason,
+        },
+      });
+    });
+
+    const fullApproval = await paymentApprovalRepository.findById(approvalId);
+    notificationService.notifyPaymentApprovalResult(fullApproval, 'ON_HOLD', user).catch(() => {});
     return decorateApproval(fullApproval);
   }
 
@@ -787,8 +910,8 @@ class PaymentApprovalService {
    * Return the current approval routing thresholds from environment config.
    */
   getApprovalConfig() {
-    const teamLeadMax = Number(process.env.TEAM_LEAD_PAYMENT_APPROVAL_MAX || 10000);
-    const financeHeadMin = Number(process.env.FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD || 100000);
+    const teamLeadMax = TEAM_LEAD_PAYMENT_APPROVAL_MAX;
+    const managerMax = FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD;
     return {
       currency: 'INR',
       tiers: [
@@ -797,25 +920,33 @@ class PaymentApprovalService {
           label: 'Team Lead',
           minAmount: 0,
           maxAmount: teamLeadMax,
+          inclusiveMin: true,
+          inclusiveMax: true,
           description: `Up to ₹${teamLeadMax.toLocaleString('en-IN')}`,
         },
         {
           role: ROLES.MANAGER,
           label: 'Manager',
-          minAmount: teamLeadMax + 1,
-          maxAmount: financeHeadMin - 1,
-          description: `₹${(teamLeadMax + 1).toLocaleString('en-IN')} – ₹${(financeHeadMin - 1).toLocaleString('en-IN')}`,
+          minAmount: teamLeadMax,
+          maxAmount: managerMax,
+          inclusiveMin: false,
+          inclusiveMax: true,
+          description: `Above ₹${teamLeadMax.toLocaleString('en-IN')} up to ₹${managerMax.toLocaleString('en-IN')}`,
         },
         {
           role: ROLES.FINANCE_HEAD,
           label: 'Finance Head',
-          minAmount: financeHeadMin,
+          minAmount: managerMax,
           maxAmount: null,
-          description: `₹${financeHeadMin.toLocaleString('en-IN')} and above`,
+          inclusiveMin: false,
+          inclusiveMax: false,
+          description: `Above ₹${managerMax.toLocaleString('en-IN')} (and non-INR payments)`,
         },
       ],
       teamLeadMax,
-      financeHeadMin,
+      managerMax,
+      financeHeadAbove: managerMax,
+      financeHeadMin: managerMax,
     };
   }
 }

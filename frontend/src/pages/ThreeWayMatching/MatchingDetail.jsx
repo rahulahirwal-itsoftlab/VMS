@@ -64,6 +64,7 @@ const normalizeCheckStatus = (status) => {
   const normalized = String(status || "MISMATCH").toUpperCase();
   if (normalized === "UNMATCHED" || normalized === "PARTIAL_MATCH") return "MISMATCH";
   if (normalized === "MISSING_DATA" || normalized === "NOT_FOUND") return "PENDING";
+  if (normalized === "UNAVAILABLE") return "UNAVAILABLE";
   if (["MATCHED", "MISMATCH", "PENDING"].includes(normalized)) return normalized;
   return "MISMATCH";
 };
@@ -71,6 +72,7 @@ const normalizeCheckStatus = (status) => {
 const resultLabel = (item) => {
   const status = normalizeCheckStatus(item.status);
   if (status === "MATCHED") return "Matched";
+  if (status === "UNAVAILABLE") return "Unavailable";
   if (status === "PENDING") return "Pending";
   return "Mismatch";
 };
@@ -79,6 +81,8 @@ const resultClass = (item) => {
   const status = normalizeCheckStatus(item.status);
   if (status === "MATCHED")
     return "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800";
+  if (status === "UNAVAILABLE")
+    return "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700";
   if (status === "PENDING")
     return "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800";
   return "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800";
@@ -91,6 +95,7 @@ const MatchingDetail = () => {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [recalculating, setRecalculating] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [remarks, setRemarks] = useState("");
   const [showApproveModal, setShowApproveModal] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
@@ -138,7 +143,9 @@ const MatchingDetail = () => {
   };
 
   const handleApprove = async () => {
+    if (approving) return;
     try {
+      setApproving(true);
       await adminApproveMatch(id, remarks);
       toast.success("Matching approved and routed to invoice approval workflow");
       setShowApproveModal(false);
@@ -147,6 +154,8 @@ const MatchingDetail = () => {
     } catch (err) {
       console.error(err);
       toast.error(err?.response?.data?.message || "Approval failed");
+    } finally {
+      setApproving(false);
     }
   };
 
@@ -232,7 +241,7 @@ const MatchingDetail = () => {
     reason:
       "Values matched across the available PO, Delivery Challan, GRN, and Invoice records.",
     poValue: "Matched",
-    deliveryChallanValue: "Matched",
+    deliveryChallanValue: report.deliveryChallanSnapshot ? "Matched" : "Unavailable",
     grnValue: "Matched",
     invoiceValue: "Matched",
   }));
@@ -886,10 +895,11 @@ const MatchingDetail = () => {
               </button>
               <button
                 type="button"
+                disabled={approving}
                 onClick={handleApprove}
-                className="px-4 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 text-sm font-semibold cursor-pointer"
+                className="px-4 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 disabled:opacity-60 text-sm font-semibold cursor-pointer"
               >
-                Approve
+                {approving ? "Approving..." : "Approve"}
               </button>
             </div>
           </div>

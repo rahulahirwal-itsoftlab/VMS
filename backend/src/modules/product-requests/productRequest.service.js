@@ -5,10 +5,11 @@ import approvalRepository from '../approvals/approval.repository.js';
 import notificationService from '../notifications/notification.service.js';
 import productRequestRepository, { ensureProductRequestSchema } from './productRequest.repository.js';
 import { PRODUCT_REQUEST_STATUS } from './productRequest.constants.js';
+import { buildActorMeta } from '../../utils/audit-helper.js';
 
 const roundMoney = (val) => Math.round((Number(val || 0) + Number.EPSILON) * 100) / 100;
 
-const getRequiredApprovalRole = () => ROLES.FINANCE_HEAD;
+const getRequiredApprovalRole = () => ROLES.MANAGER;
 
 const getCurrentApprovalLevelFromStatus = (status) => {
   if (status === PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD) return 'TEAM_LEAD';
@@ -25,16 +26,12 @@ const canUserActAtLevel = (userRole, currentStatus) => {
   if (userRole === ROLES.MANAGER && currentStatus === PRODUCT_REQUEST_STATUS.PENDING_MANAGER) {
     return true;
   }
-  if (userRole === ROLES.FINANCE_HEAD && currentStatus === PRODUCT_REQUEST_STATUS.PENDING_FINANCE_HEAD) {
-    return true;
-  }
   return false;
 };
 
 const getConfiguredApprovalStages = () => [
   { level: 1, role: ROLES.TEAM_LEAD },
   { level: 2, role: ROLES.MANAGER },
-  { level: 3, role: ROLES.FINANCE_HEAD },
 ];
 
 const formatActorName = (userObj) => {
@@ -475,6 +472,17 @@ class ProductRequestService {
           to_status: PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD,
           performed_by_id: user.id,
           remarks: `Product request ${requestNumber} created for ${payload.productName}.`,
+          new_value: {
+            productRequestId: created.id,
+            requestNumber,
+            referenceNumber: requestNumber,
+            productName: payload.productName,
+            department: payload.department,
+            quantity,
+            totalEstimatedAmount,
+            status: PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD,
+            ...buildActorMeta(user),
+          },
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },
@@ -570,6 +578,15 @@ class ProductRequestService {
           to_status: PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD,
           performed_by_id: user.id,
           remarks: `Product request ${existing.request_number} resubmitted after clarification.`,
+          new_value: {
+            productRequestId: id,
+            requestNumber: existing.request_number,
+            referenceNumber: existing.request_number,
+            productName: updated.product_name || existing.product_name,
+            department: updated.department || existing.department,
+            status: PRODUCT_REQUEST_STATUS.PENDING_TEAM_LEAD,
+            ...buildActorMeta(user),
+          },
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },
@@ -609,11 +626,6 @@ class ProductRequestService {
         nextStatus = PRODUCT_REQUEST_STATUS.PENDING_MANAGER;
         nextLevel = 'MANAGER';
       }
-    } else if (existing.status === PRODUCT_REQUEST_STATUS.PENDING_MANAGER) {
-      if (user.role !== ROLES.SUPER_ADMIN) {
-        nextStatus = PRODUCT_REQUEST_STATUS.PENDING_FINANCE_HEAD;
-        nextLevel = 'FINANCE_HEAD';
-      }
     }
 
     const isFinalApproval = nextStatus === PRODUCT_REQUEST_STATUS.APPROVED;
@@ -651,6 +663,15 @@ class ProductRequestService {
           to_status: nextStatus,
           performed_by_id: user.id,
           remarks: remarks?.trim() || `Product request ${existing.request_number} approved (${existing.status} -> ${nextStatus}).`,
+          new_value: {
+            productRequestId: id,
+            requestNumber: existing.request_number,
+            referenceNumber: existing.request_number,
+            productName: existing.product_name,
+            department: existing.department,
+            status: nextStatus,
+            ...buildActorMeta(user),
+          },
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },
@@ -760,6 +781,16 @@ class ProductRequestService {
           to_status: nextStatus,
           performed_by_id: user.id,
           remarks: auditRemarks(existing, cleanRemarks),
+          new_value: {
+            productRequestId: id,
+            requestNumber: existing.request_number,
+            referenceNumber: existing.request_number,
+            productName: existing.product_name,
+            department: existing.department,
+            reason: cleanRemarks || null,
+            status: nextStatus,
+            ...buildActorMeta(user),
+          },
           ip_address: req?.ip || null,
           user_agent: req?.headers?.['user-agent'] || null,
         },

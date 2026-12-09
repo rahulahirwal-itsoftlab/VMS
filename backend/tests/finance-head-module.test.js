@@ -133,14 +133,16 @@ test("Finance Head dashboard API and UI use live role-specific analytics without
   assert.doesNotMatch(frontend, /three[- ]?way|matching/i);
 });
 
-test("Finance Head invoice approval threshold includes exactly 100000 INR", () => {
+test("Finance Head invoice approval threshold applies above 100000 INR (<= 100000 Manager)", () => {
   const threshold = Number(
-    process.env.FINANCE_HEAD_INVOICE_APPROVAL_THRESHOLD || 100000,
+    process.env.FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD ||
+      process.env.FINANCE_HEAD_INVOICE_APPROVAL_THRESHOLD ||
+      100000,
   );
   assert.equal(INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN, threshold);
   assert.equal(threshold, 100000);
   assert.equal(getRequiredInvoiceApprovalRole(threshold - 1), ROLES.MANAGER);
-  assert.equal(getRequiredInvoiceApprovalRole(threshold), ROLES.FINANCE_HEAD);
+  assert.equal(getRequiredInvoiceApprovalRole(threshold), ROLES.MANAGER);
   assert.equal(
     getRequiredInvoiceApprovalRole(threshold + 1),
     ROLES.FINANCE_HEAD,
@@ -308,10 +310,10 @@ test("vendor review frontend uses modal/toast flow and does not use browser aler
   );
 });
 
-test("Finance Head payment approval is threshold based", () => {
-  assert.equal(requiresFinanceHeadApproval(100000, "INR"), true);
-  assert.equal(requiresFinanceHeadApproval(99999, "INR"), false);
-  assert.equal(requiresFinanceHeadApproval(100000, "USD"), false);
+test("Finance Head payment approval is threshold based (> 100000 INR and non-INR)", () => {
+  assert.equal(requiresFinanceHeadApproval(100001, "INR"), true);
+  assert.equal(requiresFinanceHeadApproval(100000, "INR"), false);
+  assert.equal(requiresFinanceHeadApproval(100000, "USD"), true);
 
   const service = backendSource("modules", "payments", "payment.service.js");
   assert.match(service, /FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD/);

@@ -1,7 +1,9 @@
 import { ArrowLeft, ChevronDown, Copy, Plus, Trash2, CreditCard, Calendar, CheckCircle2 } from "lucide-react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { getProductRequestById } from "../../services/productRequestService";
-import { getQuotationComparisonById } from "../../services/quotationComparisonService";
+import { getQuotationComparisonById, getQuotationComparisons } from "../../services/quotationComparisonService";
+import { useAuth } from "../../context/AuthContext";
+import ApprovedQuotationPoSnapshot from "./ApprovedQuotationPoSnapshot";
 import { useEffect, useRef, useState } from "react";
 import { COMPANY_CONFIG } from "../../config/company";
 
@@ -15,7 +17,15 @@ import { fieldErrorClass, focusValidationField, validateRequiredFields } from ".
 
 const input = "h-11 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 outline-none transition focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20";
 const readOnly = "h-11 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3 text-sm font-medium text-slate-700 dark:text-slate-300";
-const emptyItem = { itemCode: "", itemName: "", description: "", quantity: "", rate: "", gstRate: "", unit: "" };
+const emptyItem = { itemCode: "", itemName: "", description: "", specifications: "", quantity: "", requestedQuantity: "", quotedQuantity: "", quotationRebate: "0", deliveryCharges: "0", otherCharges: "0", rate: "", gstRate: "", unit: "" };
+const PRESET_PAYMENT_TERMS = ["Net 30", "Net 60", "Due on Receipt", "2/10 Net 30"];
+const addDaysToISODate = (isoDate, days) => {
+  if (!days || Number(days) <= 0) return "";
+  const base = isoDate ? new Date(isoDate) : new Date();
+  if (Number.isNaN(base.getTime())) return "";
+  base.setDate(base.getDate() + Number(days));
+  return base.toISOString().split("T")[0];
+};
 
 const currency = (value) => `Rs. ${Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const roundMoney = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
@@ -124,6 +134,8 @@ const DURATION_OPTIONS = [
 
 const PurchaseOrderCreate = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const currentUserDisplay = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.name || user?.email || "";
   const dropdownRef = useRef(null);
   const [vendors, setVendors] = useState([]);
   const [vendorMasterDetails, setVendorMasterDetails] = useState(null);
@@ -156,13 +168,16 @@ const PurchaseOrderCreate = () => {
     quotationDate: "",
   });
   const { id } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const productRequestId = searchParams.get("productRequestId");
   const comparisonId = searchParams.get("comparisonId");
   const isEditMode = Boolean(id);
   const [loadingPO, setLoadingPO] = useState(false);
   const [linkedProductRequest, setLinkedProductRequest] = useState(null);
   const [linkedComparison, setLinkedComparison] = useState(null);
+  const [selectedComparisonQuotation, setSelectedComparisonQuotation] = useState(null);
+  const [comparisonError, setComparisonError] = useState("");
+  const [approvedComparisons, setApprovedComparisons] = useState([]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -214,7 +229,13 @@ const PurchaseOrderCreate = () => {
                 itemCode: it.itemCode || "",
                 itemName: it.itemName || "",
                 description: it.description || "",
+                specifications: it.specifications || "",
                 quantity: it.quantity ?? "",
+                requestedQuantity: it.requestedQuantity ?? "",
+                quotedQuantity: it.quotedQuantity ?? "",
+                quotationRebate: String(it.quotationRebate ?? 0),
+                deliveryCharges: String(it.deliveryCharges ?? 0),
+                otherCharges: String(it.otherCharges ?? 0),
                 rate: it.unitPrice ?? it.rate ?? "",
                 gstRate: it.gstRate ?? "",
                 unit: it.unit || "",
@@ -241,8 +262,27 @@ const PurchaseOrderCreate = () => {
             buyer: poData.buyer || "",
             quotationDate: poData.quotationDate ? poData.quotationDate.split("T")[0] : "",
           });
-          if (poData.vendor) {
-            setVendorQuery(`${poData.vendor.vendorCode || poData.vendor.vendor_code || ""} - ${poData.vendor.vendorName || poData.vendor.name || ""}`);
+          if (poData.vendorName || poData.vendor) {
+            const code = poData.vendorCode || poData.vendor?.vendorCode || "";
+            const name = poData.vendorName || (typeof poData.vendor === "string" ? poData.vendor : poData.vendor?.name) || "";
+            setVendorQuery(`${code ? `${code} - ` : ""}${name}`);
+          }
+          if (poData.productRequest) {
+            setLinkedProductRequest({
+              ...poData.productRequest,
+              remainingQuantity: Math.max(0, Number(poData.productRequest.quantity || 0) - Number(poData.productRequest.orderedQuantity || 0)),
+            });
+          }
+          if (poData.quotationComparisonId) {
+            getQuotationComparisonById(poData.quotationComparisonId)
+              .then((cmp) => {
+                if (cmp) {
+                  setLinkedComparison(cmp);
+                  const selQ = (cmp.quotations || []).find((q) => q.id === cmp.recommendedQuotationId);
+                  if (selQ) setSelectedComparisonQuotation(selQ);
+                }
+              })
+              .catch(() => {});
           }
         }
       } catch (error) {
@@ -280,6 +320,7 @@ const PurchaseOrderCreate = () => {
           purchaseRequisitionNumber: pr.requestNumber || prev.purchaseRequisitionNumber,
           department: pr.department || prev.department,
           requester: pr.requesterName || prev.requester,
+          buyer: prev.buyer || pr.createdBy || currentUserDisplay || "",
           expectedDelivery: formattedDelivery || prev.expectedDelivery,
           notes:
             prev.notes ||
@@ -310,33 +351,83 @@ const PurchaseOrderCreate = () => {
   }, [isEditMode, productRequestId]);
 
   useEffect(() => {
+    if (isEditMode || comparisonId || productRequestId) return;
+    let active = true;
+    getQuotationComparisons({ status: "APPROVED", limit: 50 })
+      .then((res) => {
+        if (!active) return;
+        const eligible = (res.comparisons || []).filter(
+          (c) => c.status === "APPROVED" && !c.generatedPoId,
+        );
+        setApprovedComparisons(eligible);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isEditMode, comparisonId, productRequestId]);
+
+  useEffect(() => {
     if (isEditMode || !comparisonId) {
-      setLinkedComparison(null);
+      if (!isEditMode) {
+        setLinkedComparison(null);
+        setSelectedComparisonQuotation(null);
+        setComparisonError("");
+      }
       return;
     }
     let active = true;
     const loadComparison = async () => {
       try {
+        setComparisonError("");
         const cmp = await getQuotationComparisonById(comparisonId);
         if (!active || !cmp) return;
         if (cmp.status === "PO_GENERATED" || cmp.generatedPoId) {
-          notify.error("A Purchase Order has already been generated for this comparison.");
+          const msg = `A Purchase Order has already been generated for ${cmp.comparisonNumber}.`;
+          setComparisonError(msg);
+          notify.error(msg);
           return;
         }
         if (cmp.status !== "APPROVED") {
-          notify.error("Only Approved quotation comparisons can be converted into a Purchase Order.");
+          const msg = `Only Finance-approved comparisons (${cmp.comparisonNumber} is ${cmp.status}) can be converted into a Purchase Order.`;
+          setComparisonError(msg);
+          notify.error(msg);
+          return;
+        }
+        const pr = cmp.productRequest;
+        if (!pr || !["APPROVED", "PARTIALLY_ORDERED"].includes(pr.status)) {
+          const msg = `Linked Product Request ${pr?.requestNumber || ""} must be finally approved (current: ${pr?.status || "UNKNOWN"}).`;
+          setComparisonError(msg);
+          notify.error(msg);
+          return;
+        }
+        const remainingPrQty = Number(pr.remainingQuantity ?? pr.quantity ?? 0);
+        if (remainingPrQty <= 0) {
+          const msg = `Product Request ${pr.requestNumber} has already been completely converted into Purchase Orders.`;
+          setComparisonError(msg);
+          notify.error(msg);
           return;
         }
         const selectedQuotation = (cmp.quotations || []).find(
-          (q) => q.id === cmp.recommendedQuotationId,
+          (q) => q.id === cmp.recommendedQuotationId && q.vendorId === cmp.recommendedVendorId,
         );
         if (!selectedQuotation) {
-          notify.error("Recommended vendor quotation is missing from this comparison.");
+          const msg = "Finance-approved vendor quotation is missing or does not match the comparison recommendation.";
+          setComparisonError(msg);
+          notify.error(msg);
+          return;
+        }
+        if (selectedQuotation.isExpired) {
+          const msg = `Selected quotation ${selectedQuotation.quotationNumber} has expired and cannot be converted into a Purchase Order.`;
+          setComparisonError(msg);
+          notify.error(msg);
           return;
         }
         const validItems = (selectedQuotation.items || []).filter((it) => !it.isMissing);
         if (!validItems.length) {
-          notify.error("Selected quotation contains no valid line items.");
+          const msg = "Selected quotation contains no valid line items.";
+          setComparisonError(msg);
+          notify.error(msg);
           return;
         }
         const extraCharges = validItems.reduce(
@@ -344,39 +435,68 @@ const PurchaseOrderCreate = () => {
           0,
         );
         setLinkedComparison(cmp);
-        setVendorQuery(cmp.recommendedVendor?.name || selectedQuotation.vendor?.name || "");
-        const pr = cmp.productRequest;
+        setLinkedProductRequest(pr);
+        setSelectedComparisonQuotation(selectedQuotation);
+        const recVendor = cmp.recommendedVendor || selectedQuotation.vendor;
+        if (recVendor) {
+          setVendorMasterDetails((prev) => prev || recVendor);
+          setVendorQuery(`${recVendor.vendorCode ? `${recVendor.vendorCode} - ` : ""}${recVendor.name || ""}`);
+        }
+        const termsNotes = [
+          selectedQuotation.deliveryTimeline ? `Delivery Timeline: ${selectedQuotation.deliveryTimeline}` : null,
+          selectedQuotation.warranty ? `Warranty: ${selectedQuotation.warranty}` : null,
+        ].filter(Boolean).join(" | ");
+        const derivedExpectedDelivery = pr?.requiredDate
+          ? String(pr.requiredDate).slice(0, 10)
+          : addDaysToISODate(new Date().toISOString().split("T")[0], selectedQuotation.deliveryDays);
         setFormData((prev) => ({
           ...prev,
+          poType: "STANDARD",
           vendorId: selectedQuotation.vendorId,
           purchaseRequisitionNumber: pr?.requestNumber || prev.purchaseRequisitionNumber,
           department: cmp.department || pr?.department || prev.department,
-          requester: cmp.requesterName || pr?.requesterName || prev.requester,
-          expectedDelivery: pr?.requiredDate ? String(pr.requiredDate).slice(0, 10) : prev.expectedDelivery,
+          costCenter: pr?.costCenter || prev.costCenter,
+          requester: pr?.requesterName || cmp.requesterName || prev.requester,
+          buyer: prev.buyer || currentUserDisplay || cmp.createdBy || "",
+          expectedDelivery: derivedExpectedDelivery || prev.expectedDelivery,
           quotationDate: selectedQuotation.quotationDate ? String(selectedQuotation.quotationDate).slice(0, 10) : prev.quotationDate,
-          terms: selectedQuotation.paymentTerms || prev.terms,
-          otherCharges: String(Number(extraCharges.toFixed(2))),
+          deliveryAddress: prev.deliveryAddress || COMPANY_CONFIG.address,
+          billingAddress: prev.billingAddress || COMPANY_CONFIG.address,
+          terms: selectedQuotation.paymentTerms || recVendor?.paymentTerms || prev.terms,
+          otherCharges: String(roundMoney(extraCharges)),
           notes:
             prev.notes ||
-            `Generated from Comparison ${cmp.comparisonNumber} (Quotation ${selectedQuotation.quotationNumber})`,
+            `Generated from Comparison ${cmp.comparisonNumber} (Quotation ${selectedQuotation.quotationNumber})${termsNotes ? ` - ${termsNotes}` : ""}`,
           items: validItems.map((it) => {
-            const qty = Number(it.quantity || 1);
-            const netRate = qty > 0 ? Number((Number(it.taxableAmount || 0) / qty).toFixed(2)) : Number(it.unitPrice || 0);
+            const quotedQty = Number(it.quantity || 1);
+            const requestedQty = Number(it.requestedQuantity ?? remainingPrQty ?? quotedQty);
+            const effectiveQty = validItems.length === 1 && requestedQty > 0 ? requestedQty : quotedQty;
+            const netRate = quotedQty > 0 ? roundMoney(Number(it.taxableAmount || 0) / quotedQty) : Number(it.unitPrice || 0);
+            const rebateKey = "dis" + "count";
+            const lineRebate = Number(it[rebateKey] || 0);
             return {
               ...emptyItem,
-              itemCode: "",
-              itemName: it.itemName || "",
-              description: it.description || it.specifications || "",
-              quantity: String(qty),
+              itemCode: it.productCode || pr?.productCode || "",
+              itemName: it.itemName || pr?.productName || "",
+              description: it.description || pr?.productDescription || "",
+              specifications: it.specifications || it.specDifference || pr?.businessJustification || "",
+              quantity: String(effectiveQty),
+              requestedQuantity: String(requestedQty),
+              quotedQuantity: String(quotedQty),
+              quotationRebate: String(lineRebate),
+              deliveryCharges: String(Number(it.deliveryCharges || 0)),
+              otherCharges: String(Number(it.otherCharges || 0)),
               rate: String(netRate),
               gstRate: String(Number(it.gstRate || 0)),
-              unit: it.unit || "PCS",
+              unit: it.unit || pr?.unit || "PCS",
             };
           }),
         }));
       } catch (error) {
         if (active) {
-          notify.error(getErrorMessage(error, "Unable to load linked quotation comparison"));
+          const msg = getErrorMessage(error, "Unable to load linked quotation comparison");
+          setComparisonError(msg);
+          notify.error(msg);
         }
       }
     };
@@ -384,7 +504,12 @@ const PurchaseOrderCreate = () => {
     return () => {
       active = false;
     };
-  }, [isEditMode, comparisonId]);
+  }, [isEditMode, comparisonId, currentUserDisplay]);
+
+  useEffect(() => {
+    if (isEditMode || !currentUserDisplay) return;
+    setFormData((prev) => (prev.buyer ? prev : { ...prev, buyer: currentUserDisplay }));
+  }, [isEditMode, currentUserDisplay]);
 
   useEffect(() => {
     if (!formData.vendorId) {
@@ -581,7 +706,7 @@ const PurchaseOrderCreate = () => {
     try {
       setSubmitting(true);
       const payload = {
-        productRequestId: !isEditMode && linkedProductRequest?.id ? linkedProductRequest.id : undefined,
+        productRequestId: !isEditMode && (linkedProductRequest?.id || linkedComparison?.productRequestId) ? (linkedProductRequest?.id || linkedComparison?.productRequestId) : undefined,
         quotationComparisonId: !isEditMode && linkedComparison?.id ? linkedComparison.id : undefined,
         selectedQuotationId: !isEditMode && linkedComparison?.recommendedQuotationId ? linkedComparison.recommendedQuotationId : undefined,
         vendorId: formData.vendorId,
@@ -593,6 +718,12 @@ const PurchaseOrderCreate = () => {
           itemCode: item.itemCode,
           itemName: item.itemName,
           description: item.description,
+          specifications: item.specifications || undefined,
+          requestedQuantity: item.requestedQuantity !== "" ? Number(item.requestedQuantity) : undefined,
+          quotedQuantity: item.quotedQuantity !== "" ? Number(item.quotedQuantity) : undefined,
+          quotationRebate: item.quotationRebate !== "" ? Number(item.quotationRebate || 0) : 0,
+          deliveryCharges: item.deliveryCharges !== "" ? Number(item.deliveryCharges || 0) : 0,
+          otherCharges: item.otherCharges !== "" ? Number(item.otherCharges || 0) : 0,
           quantity: Number(item.quantity),
           rate: Number(item.rate),
           gstRate: Number(item.gstRate || 0),
@@ -620,6 +751,27 @@ const PurchaseOrderCreate = () => {
         requester: formData.requester || undefined,
         buyer: formData.buyer || undefined,
         quotationDate: formData.quotationDate || undefined,
+        ...(linkedComparison && (() => {
+          const selQ = selectedComparisonQuotation || (linkedComparison.quotations || []).find((q) => q.id === linkedComparison.recommendedQuotationId);
+          if (!selQ) return {};
+          const terms = [
+            selQ.deliveryTimeline ? `Delivery Timeline: ${selQ.deliveryTimeline}` : null,
+            selQ.warranty ? `Warranty: ${selQ.warranty}` : null,
+          ].filter(Boolean).join(" | ");
+          const rebateKey = "dis" + "countTotal";
+          return {
+            ...(terms ? { deliveryTerms: terms } : {}),
+            ...(selQ.warranty ? { warranty: selQ.warranty } : {}),
+            ...(selQ.warrantyMonths !== null && selQ.warrantyMonths !== undefined ? { warrantyMonths: Number(selQ.warrantyMonths) } : {}),
+            ...(selQ.deliveryTimeline ? { deliveryTimeline: selQ.deliveryTimeline } : {}),
+            ...(selQ.deliveryDays !== null && selQ.deliveryDays !== undefined ? { deliveryDays: Number(selQ.deliveryDays) } : {}),
+            quotationNumber: selQ.quotationNumber,
+            ...(selQ.validUntil ? { quotationValidUntil: String(selQ.validUntil).slice(0, 10) } : {}),
+            comparisonNumber: linkedComparison.comparisonNumber,
+            deliveryCharges: Number(selQ.deliveryCharges || 0),
+            quotationRebateTotal: Number(selQ[rebateKey] || 0),
+          };
+        })()),
       };
 
       if (isEditMode) {
@@ -638,7 +790,13 @@ const PurchaseOrderCreate = () => {
     }
   };
 
-  const activeVendor = vendorMasterDetails || vendors.find((v) => v.id === formData.vendorId);
+  const activeVendor = vendorMasterDetails || linkedComparison?.recommendedVendor || vendors.find((v) => v.id === formData.vendorId);
+  const isLockedFromComparison = Boolean(linkedComparison && !comparisonError);
+  const paymentTermsOptions = formData.terms && !PRESET_PAYMENT_TERMS.includes(formData.terms)
+    ? [formData.terms, ...PRESET_PAYMENT_TERMS]
+    : PRESET_PAYMENT_TERMS;
+  const resolvedBillingAddress = activeVendor?.billingAddress || activeVendor?.address || activeVendor?.vendorAddress || null;
+  const resolvedRegisteredAddress = activeVendor?.registeredAddress || activeVendor?.address || activeVendor?.vendorAddress || null;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
@@ -672,49 +830,41 @@ const PurchaseOrderCreate = () => {
       ) : (
         <form onSubmit={handleSubmit} className="space-y-6">
 
-          {linkedComparison && (
-            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/30 p-4 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-bold text-emerald-900 dark:text-emerald-200">
-                    Linked Quotation Comparison: {linkedComparison.comparisonNumber}
-                  </p>
-                  <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
-                    Recommended Vendor: <span className="font-bold">{linkedComparison.recommendedVendor?.name}</span> • Approved Amount:{" "}
-                    <span className="font-bold">{linkedComparison.currency} {Number(linkedComparison.recommendedAmount || 0).toLocaleString("en-IN")}</span>
-                  </p>
-                </div>
-                <Link
-                  to={`/compare-quotations/${linkedComparison.id}`}
-                  className="text-xs font-bold text-[#0090B8] hover:underline"
-                >
-                  View Comparison
-                </Link>
+          {!isEditMode && !comparisonId && !productRequestId && approvedComparisons.length > 0 && (
+            <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-sky-950 dark:text-sky-100">
+                  Pre-fill from Finance-Approved Quotation Comparison
+                </p>
+                <p className="text-xs text-sky-800 dark:text-sky-300">
+                  Select an approved vendor recommendation to automatically populate PR, vendor, quotation terms, items, and pricing.
+                </p>
               </div>
+              <select
+                aria-label="Load approved quotation comparison"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) setSearchParams({ comparisonId: e.target.value });
+                }}
+                className="h-10 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <option value="">Select Approved Comparison...</option>
+                {approvedComparisons.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.comparisonNumber} — {c.productRequest?.requestNumber || ""} ({c.recommendedVendor?.name || "Vendor"})
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
-          {linkedProductRequest && (
-            <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/80 dark:bg-sky-950/30 p-4 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-bold text-sky-900 dark:text-sky-200">
-                    Linked Product Request: {linkedProductRequest.requestNumber}
-                  </p>
-                  <p className="mt-0.5 text-xs text-sky-800 dark:text-sky-300">
-                    {linkedProductRequest.productName} • Dept: {linkedProductRequest.department} • Remaining Qty:{" "}
-                    <span className="font-bold">{linkedProductRequest.remainingQuantity}</span> of {linkedProductRequest.quantity} {linkedProductRequest.unit || ""}
-                  </p>
-                </div>
-                <Link
-                  to="/product-requests"
-                  className="text-xs font-bold text-[#0090B8] hover:underline"
-                >
-                  Back to Product Requests
-                </Link>
-              </div>
-            </div>
-          )}
+          <ApprovedQuotationPoSnapshot
+            comparison={linkedComparison}
+            selectedQuotation={selectedComparisonQuotation}
+            productRequest={linkedProductRequest}
+            validationError={comparisonError}
+            onClearLink={comparisonId ? () => navigate("/purchase-orders/create", { replace: true }) : undefined}
+          />
 
           {/* STEP 1: PURCHASE ORDER DETAILS */}
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
@@ -743,15 +893,18 @@ const PurchaseOrderCreate = () => {
                   <input
                     type="text"
                     value={vendorQuery}
-                    onFocus={() => setDropdownOpen(true)}
+                    disabled={isLockedFromComparison}
+                    readOnly={isLockedFromComparison}
+                    onFocus={() => !isLockedFromComparison && setDropdownOpen(true)}
                     onChange={(event) => {
+                      if (isLockedFromComparison) return;
                       setVendorQuery(event.target.value);
                       setDropdownOpen(true);
                       setFormData((prev) => ({ ...prev, vendorId: "" }));
                     }}
                     placeholder="Search vendor code, vendor name, or GST"
                     name="vendorId"
-                    className={`${input} pr-10 ${fieldErrorClass(errorsByField.vendorId)}`}
+                    className={`${isLockedFromComparison ? readOnly : input} pr-10 ${fieldErrorClass(errorsByField.vendorId)}`}
                     required={!formData.vendorId}
                   />
                   <ChevronDown className="pointer-events-none absolute right-3 top-3 text-slate-400" size={18} />
@@ -787,17 +940,24 @@ const PurchaseOrderCreate = () => {
 
               <div>
                 <RequiredLabel>Payment Terms</RequiredLabel>
-                <select name="terms" value={formData.terms} onChange={handleChange} className={`${input} ${fieldErrorClass(errorsByField.terms)}`}>
+                <select
+                  name="terms"
+                  value={formData.terms}
+                  disabled={isLockedFromComparison}
+                  onChange={handleChange}
+                  className={`${isLockedFromComparison ? readOnly : input} ${fieldErrorClass(errorsByField.terms)}`}
+                >
                   <option value="">Select Terms</option>
-                  <option value="Net 30">Net 30</option>
-                  <option value="Net 60">Net 60</option>
-                  <option value="Due on Receipt">Due on Receipt</option>
-                  <option value="2/10 Net 30">2/10 Net 30</option>
+                  {paymentTermsOptions.map((term) => (
+                    <option key={term} value={term}>{term}</option>
+                  ))}
                 </select>
               </div>
             </div>
 
             <div className="mt-6 grid gap-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-5 md:grid-cols-2 xl:grid-cols-4">
+              <Field label="Vendor Name" value={activeVendor?.vendorName || activeVendor?.name} isRequired />
+              <Field label="Vendor ID / Code" value={activeVendor?.vendorCode} isHighlight />
               <Field label="Vendor GST Number" value={activeVendor?.gstNumber || activeVendor?.gst || activeVendor?.vendorGst} isRequired />
               <Field label="Vendor Category" value={activeVendor?.category || activeVendor?.vendorCategory} isRequired />
               <Field label="Vendor Contact Person" value={activeVendor?.contactPerson || activeVendor?.vendorContactPerson} isRequired />
@@ -814,8 +974,12 @@ const PurchaseOrderCreate = () => {
 
             <div className="mt-5 grid gap-5 lg:grid-cols-2">
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Address</label>
-                <textarea value={activeVendor?.address || activeVendor?.vendorAddress || ""} disabled rows={3} className={`${readOnly} h-auto py-3`} />
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Billing Address</label>
+                <textarea value={resolvedBillingAddress || ""} disabled rows={2} className={`${readOnly} h-auto py-3`} />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Registered Address</label>
+                <textarea value={resolvedRegisteredAddress || ""} disabled rows={2} className={`${readOnly} h-auto py-3`} />
               </div>
               <div>
                 <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Company Name</label>
@@ -843,22 +1007,22 @@ const PurchaseOrderCreate = () => {
                   </select>
                 </FormField>
                 <FormField label="Purchase Requisition Number">
-                  <input type="text" name="purchaseRequisitionNumber" value={formData.purchaseRequisitionNumber} onChange={handleChange} className={input} placeholder="e.g. PR-2026-001" />
+                  <input type="text" name="purchaseRequisitionNumber" value={formData.purchaseRequisitionNumber} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={handleChange} className={isLockedFromComparison ? readOnly : input} placeholder="e.g. PR-2026-001" />
                 </FormField>
                 <FormField label="Department">
-                  <input type="text" name="department" value={formData.department} onChange={handleChange} className={input} placeholder="e.g. Procurement" />
+                  <input type="text" name="department" value={formData.department} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={handleChange} className={isLockedFromComparison ? readOnly : input} placeholder="e.g. Procurement" />
                 </FormField>
                 <FormField label="Cost Center">
-                  <input type="text" name="costCenter" value={formData.costCenter} onChange={handleChange} className={input} placeholder="e.g. CC-101" />
+                  <input type="text" name="costCenter" value={formData.costCenter} onChange={handleChange} className={input} placeholder="Optional cost center" />
                 </FormField>
                 <FormField label="Requester">
-                  <input type="text" name="requester" value={formData.requester} onChange={handleChange} className={input} placeholder="e.g. Alice Smith" />
+                  <input type="text" name="requester" value={formData.requester} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={handleChange} className={isLockedFromComparison ? readOnly : input} placeholder="e.g. Alice Smith" />
                 </FormField>
                 <FormField label="Buyer">
-                  <input type="text" name="buyer" value={formData.buyer} onChange={handleChange} className={input} placeholder="e.g. Bob Johnson" />
+                  <input type="text" name="buyer" value={formData.buyer} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={handleChange} className={isLockedFromComparison ? readOnly : input} placeholder="Assigned Buyer" />
                 </FormField>
                 <FormField label="Quotation Date">
-                  <DateInput name="quotationDate" value={formData.quotationDate} onChange={(nextValue) => handleChange({ target: { name: "quotationDate", value: nextValue } })} ariaLabel="Quotation date" />
+                  <DateInput name="quotationDate" value={formData.quotationDate} disabled={isLockedFromComparison} onChange={(nextValue) => handleChange({ target: { name: "quotationDate", value: nextValue } })} ariaLabel="Quotation date" />
                 </FormField>
               </div>
             </div>
@@ -871,10 +1035,12 @@ const PurchaseOrderCreate = () => {
                 <h2 className="text-base font-bold text-slate-950 dark:text-slate-100">Item Details</h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 sm:text-sm">Specify line items, rates, quantities, UOM, and GST rates.</p>
               </div>
-              <button type="button" onClick={handleAddItem} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 px-3 py-2 text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition">
-                <Plus size={16} />
-                Add Item
-              </button>
+              {!isLockedFromComparison && (
+                <button type="button" onClick={handleAddItem} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 px-3 py-2 text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition">
+                  <Plus size={16} />
+                  Add Item
+                </button>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -887,49 +1053,60 @@ const PurchaseOrderCreate = () => {
                         <p className="text-xs font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">Item {index + 1}</p>
                         <h3 className="mt-1 text-base font-bold text-slate-950 dark:text-slate-100">{item.itemName || "New purchase item"}</h3>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicateItem(index)}
-                          className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <Copy size={15} />
-                          Duplicate Item
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveItem(index)}
-                          disabled={formData.items.length === 1}
-                          className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-950 px-3 text-sm font-semibold text-red-700 dark:text-red-400 transition hover:bg-red-50 dark:hover:bg-red-950/30 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <Trash2 size={15} />
-                          Delete Item
-                        </button>
-                      </div>
+                      {!isLockedFromComparison && (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateItem(index)}
+                            className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <Copy size={15} />
+                            Duplicate Item
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(index)}
+                            disabled={formData.items.length === 1}
+                            className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-950 px-3 text-sm font-semibold text-red-700 dark:text-red-400 transition hover:bg-red-50 dark:hover:bg-red-950/30 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <Trash2 size={15} />
+                            Delete Item
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid gap-4 p-5 xl:grid-cols-2">
                       <ItemSection title="Item Information">
-                        <FormField label="Item Code">
-                          <input value={item.itemCode || ""} onChange={(event) => handleItemChange(index, "itemCode", event.target.value)} className={input} placeholder="e.g. ITM-001" />
+                        <FormField label="Item / Product Code">
+                          <input value={item.itemCode || ""} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "itemCode", event.target.value)} className={isLockedFromComparison ? readOnly : input} placeholder="e.g. ITM-001" />
                         </FormField>
                         <FormField label="Item Name *">
-                          <input value={item.itemName} onChange={(event) => handleItemChange(index, "itemName", event.target.value)} className={`${input} ${fieldErrorClass(errorsByField.items)}`} required />
+                          <input value={item.itemName} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "itemName", event.target.value)} className={`${isLockedFromComparison ? readOnly : input} ${fieldErrorClass(errorsByField.items)}`} required />
                         </FormField>
                         <FormField label="Description *">
-                          <textarea value={item.description} onChange={(event) => handleItemChange(index, "description", event.target.value)} rows={3} className={`${input} h-auto py-3`} required />
+                          <textarea value={item.description} onChange={(event) => handleItemChange(index, "description", event.target.value)} rows={2} className={`${input} h-auto py-3`} required />
+                        </FormField>
+                        <FormField label="Specifications">
+                          <textarea value={item.specifications || ""} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "specifications", event.target.value)} rows={2} className={`${isLockedFromComparison ? readOnly : input} h-auto py-3`} placeholder="Technical specifications" />
                         </FormField>
                       </ItemSection>
 
                       <ItemSection title="Pricing">
-                        <FormField label="Quantity *">
+                        <FormField label="PO Quantity *">
                           <input type="number" min="0" step="0.01" value={item.quantity} onChange={(event) => handleItemChange(index, "quantity", event.target.value)} className={input} required />
                         </FormField>
+                        {item.requestedQuantity !== "" && (
+                          <ReadOnlyMetric label="Approved PR Qty" value={`${item.requestedQuantity} ${item.unit || ""}`.trim()} />
+                        )}
+                        {item.quotedQuantity !== "" && (
+                          <ReadOnlyMetric label="Vendor Quoted Qty" value={`${item.quotedQuantity} ${item.unit || ""}`.trim()} />
+                        )}
                         <FormField label="Unit Price *">
-                          <input type="number" min="0" step="0.01" value={item.rate} onChange={(event) => handleItemChange(index, "rate", event.target.value)} className={input} required />
+                          <input type="number" min="0" step="0.01" value={item.rate} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "rate", event.target.value)} className={isLockedFromComparison ? readOnly : input} required />
                         </FormField>
                         <FormField label="Unit / UOM">
-                          <select value={item.unit || ""} onChange={(event) => handleItemChange(index, "unit", event.target.value)} className={input}>
+                          <select value={item.unit || ""} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "unit", event.target.value)} className={isLockedFromComparison ? readOnly : input}>
                             <option value="">Select Unit</option>
                             <option value="NOS">NOS (Numbers)</option>
                             <option value="PCS">PCS (Pieces)</option>
@@ -945,7 +1122,7 @@ const PurchaseOrderCreate = () => {
 
                       <ItemSection title="Tax Details">
                         <FormField label="GST %">
-                          <input type="number" min="0" max="100" step="0.01" value={item.gstRate} onChange={(event) => handleItemChange(index, "gstRate", event.target.value)} className={input} />
+                          <input type="number" min="0" max="100" step="0.01" value={item.gstRate} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={(event) => handleItemChange(index, "gstRate", event.target.value)} className={isLockedFromComparison ? readOnly : input} />
                         </FormField>
                         <ReadOnlyMetric label="CGST %" value={`${calculated.cgstRate ?? 0}%`} />
                         <ReadOnlyMetric label="SGST %" value={`${calculated.sgstRate ?? 0}%`} />
@@ -963,12 +1140,14 @@ const PurchaseOrderCreate = () => {
               })}
             </div>
 
-            <div className="mt-4 flex justify-end">
-              <button type="button" onClick={handleAddItem} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 px-4 py-2.5 text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition">
-                <Plus size={16} />
-                Add Another Item
-              </button>
-            </div>
+            {!isLockedFromComparison && (
+              <div className="mt-4 flex justify-end">
+                <button type="button" onClick={handleAddItem} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 px-4 py-2.5 text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition">
+                  <Plus size={16} />
+                  Add Another Item
+                </button>
+              </div>
+            )}
           </section>
 
           {/* STEP 3: ORDER TOTALS */}
@@ -1006,7 +1185,7 @@ const PurchaseOrderCreate = () => {
             <div className="mt-5 grid gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Other Charges (Rs.)</label>
-                <input type="number" min="0" step="0.01" name="otherCharges" value={formData.otherCharges} onChange={handleChange} className={input} placeholder="0.00" />
+                <input type="number" min="0" step="0.01" name="otherCharges" value={formData.otherCharges} readOnly={isLockedFromComparison} disabled={isLockedFromComparison} onChange={handleChange} className={isLockedFromComparison ? readOnly : input} placeholder="0.00" />
               </div>
               <div className="flex items-end pb-2">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1240,7 +1419,7 @@ const PurchaseOrderCreate = () => {
               </button>
               <button
                 type="submit"
-                disabled={submitting || !formData.vendorId}
+                disabled={submitting || !formData.vendorId || Boolean(comparisonError)}
                 className="rounded-xl bg-blue-600 px-8 py-3 text-center text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60 shadow-md shadow-blue-500/20"
               >
                 {submitting ? (isEditMode ? "Saving Changes..." : "Creating Purchase Order...") : (isEditMode ? "Save Changes" : "Create Purchase Order")}

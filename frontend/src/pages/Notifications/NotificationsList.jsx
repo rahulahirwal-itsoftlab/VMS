@@ -5,6 +5,7 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   CreditCard,
   Eye,
   FileText,
@@ -39,6 +40,7 @@ const getNotificationIcon = (notification) => {
   if (entityType === "invoice") return FileText;
   if (entityType === "payment") return CreditCard;
   if (entityType === "product_request") return PackagePlus;
+  if (entityType === "receipt_document") return ClipboardCheck;
   if (entityType === "user" || type.startsWith("user_")) return User;
   return Bell;
 };
@@ -233,6 +235,7 @@ const NotificationsList = () => {
               options={[
                 { value: "all", label: "All modules" },
                 { value: "product_request", label: "Product Requests" },
+                { value: "receipt_document", label: "Receipt Documents" },
                 { value: "vendor", label: "Vendors" },
                 { value: "purchase_order", label: "Purchase Orders" },
                 { value: "invoice", label: "Invoices" },
@@ -368,6 +371,30 @@ const NotificationsList = () => {
                           >
                             <Eye size={14} />
                             View Product Request
+                          </Link>
+                        )}
+
+                      {String(notification.entityType || "").toLowerCase() === "receipt_document" &&
+                        (notification.entityId || notification.referenceId) && (
+                          <Link
+                            to={`/receipt-documents/${notification.entityId || notification.referenceId}`}
+                            onClick={() => handleMarkRead(notification)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0090B8] px-3 text-xs font-semibold text-white transition hover:bg-[#007799]"
+                          >
+                            <Eye size={14} />
+                            View Receipt Document
+                          </Link>
+                        )}
+
+                      {String(notification.entityType || "").toLowerCase() === "quotation_comparison" &&
+                        (notification.entityId || notification.referenceId) && (
+                          <Link
+                            to={`/compare-quotations/${notification.entityId || notification.referenceId}?tab=recommend`}
+                            onClick={() => handleMarkRead(notification)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-700"
+                          >
+                            <Eye size={14} />
+                            View Comparison
                           </Link>
                         )}
 

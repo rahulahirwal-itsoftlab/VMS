@@ -7,10 +7,15 @@ import {
   CheckCircle,
   Clock,
   Download,
+  Edit3,
+  Eye,
   FileText,
   MessageSquare,
   Paperclip,
+  PauseCircle,
   Printer,
+  RotateCcw,
+  Send,
   Trash2,
   XCircle,
   Building2,
@@ -27,13 +32,21 @@ import {
   addRemark,
   approveInvoice,
   cancelInvoice,
+  downloadUploadedAttachment,
   getInvoiceById,
+  holdInvoice,
   rejectInvoice,
   softDeleteInvoice,
+  submitInvoice,
   downloadInvoicePdf,
   getCompanyInfo,
 } from "../../services/invoiceService";
-import { getMatchReportByInvoice } from "../../services/matchingService";
+import {
+  adminApproveMatch,
+  adminRejectMatch,
+  getMatchReportByInvoice,
+  returnMatchForCorrection,
+} from "../../services/matchingService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
 import api from "../../api/axios";
 
@@ -469,6 +482,7 @@ const InvoiceDetails = () => {
     ["Invoice Date", displayResolved(invoiceSources, ["invoiceDate", "invoice_date", "header.invoiceDate"], (value) => formatDate(value) || "Not Available")],
     ["Due Date", displayResolved(invoiceSources, ["dueDate", "due_date", "header.dueDate"], (value) => formatDate(value) || "Not Available")],
     ["PO Number", displayResolved(invoiceSources, ["poNumber", "po_number", "references.poNumber"])],
+    ["Department", displayResolved(invoiceSources, ["department"], (v) => safeVal(v, "Not Specified"))],
     ["GRN Number", safeVal(grnNumber)],
     ["Delivery Challan Number", safeVal(deliveryChallanNumber)],
     ["Currency", displayResolved(invoiceSources, ["currency", "header.currency"])],
@@ -481,7 +495,7 @@ const InvoiceDetails = () => {
     ["SGST", displayAmount(firstValue(summary.sgstTotal, summary.sgst, ocrDraft.totals?.sgstTotal, ocrStructured.totals?.sgstTotal))],
     ["IGST", displayAmount(firstValue(summary.igstTotal, summary.igst, ocrDraft.totals?.igstTotal, ocrStructured.totals?.igstTotal))],
     ["Total Tax", displayAmount(firstValue(summary.totalTax, summary.taxTotal, summary.totalGst, ocrDraft.totals?.totalTax, ocrStructured.totals?.totalTax))],
-    ["Other Charges", displayAmount(firstValue(summary.otherCharges, ocrDraft.totals?.otherCharges, ocrStructured.totals?.otherCharges))],
+    ["Additional Charges", displayAmount(firstValue(summary.otherCharges, summary.additionalCharges, ocrDraft.totals?.otherCharges, ocrStructured.totals?.otherCharges))],
     ["Round Off", displayAmount(firstValue(summary.roundOff, ocrDraft.totals?.roundOff, ocrStructured.totals?.roundOff))],
     ["Grand Total", displayAmount(firstValue(summary.grandTotal, invoice?.invoiceTotal, invoice?.amount, ocrDraft.totals?.grandTotal, ocrStructured.totals?.grandTotal))],
   ];
@@ -555,11 +569,47 @@ const InvoiceDetails = () => {
     window.print();
   };
 
+  const handleSubmitDraftInvoice = async () => {
+    try {
+      await submitInvoice(id);
+      toast.success("Invoice submitted for verification and three-way matching.");
+      loadInvoiceData();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Unable to submit invoice.");
+    }
+  };
+
+  const handleOpenAttachment = async (filename, openInNewTab = true) => {
+    try {
+      await downloadUploadedAttachment(id, filename || "invoice-attachment.pdf", openInNewTab);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Unable to open uploaded attachment.");
+    }
+  };
+
   const handleAction = async () => {
     try {
       if (activeModal === "approve") {
         await approveInvoice(id, remarks);
         toast.success("Invoice approved successfully.");
+      } else if (activeModal === "verifyMatch") {
+        if (!latestMatch?.id) { toast.error("Matching report not found"); return; }
+        await adminApproveMatch(latestMatch.id, remarks || "Verified against PO and GRN");
+        toast.success("Three-way matching verified and routed for approval.");
+      } else if (activeModal === "rejectMatch") {
+        if (!remarks.trim()) { toast.error("Rejection reason is required"); return; }
+        if (!latestMatch?.id) { toast.error("Matching report not found"); return; }
+        await adminRejectMatch(latestMatch.id, remarks);
+        toast.success("Invoice matching rejected.");
+      } else if (activeModal === "returnMatch") {
+        if (!remarks.trim()) { toast.error("Correction reason is required"); return; }
+        if (!latestMatch?.id) { toast.error("Matching report not found"); return; }
+        await returnMatchForCorrection(latestMatch.id, remarks);
+        toast.success("Invoice returned to Case Manager for correction.");
+      } else if (activeModal === "hold") {
+        if (!remarks.trim()) { toast.error("Hold reason is required"); return; }
+        await holdInvoice(id, remarks);
+        toast.success("Invoice placed on hold.");
       } else if (activeModal === "reject") {
         if (!remarks.trim()) { toast.error("Rejection reason is required"); return; }
         await rejectInvoice(id, remarks);
@@ -609,12 +659,26 @@ const InvoiceDetails = () => {
   const normalizedInvoiceStatus = (invoice.status || "").toUpperCase();
   const normalizedUserRole = (user?.role || "").toUpperCase();
   const isApprover = [ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD].includes(normalizedUserRole);
+  const canManageDraft = [ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN].includes(normalizedUserRole);
+  const canEditDraft =
+    canManageDraft && ["DRAFT", "ON_HOLD", "RETURNED", "RETURNED_FOR_CORRECTION"].includes(normalizedInvoiceStatus);
+  const canSubmitDraft =
+    canManageDraft && ["DRAFT", "ON_HOLD"].includes(normalizedInvoiceStatus);
+  const canVerifyMatch =
+    [ROLES.FINANCE_HEAD, ROLES.SUPER_ADMIN].includes(normalizedUserRole) &&
+    Boolean(latestMatch?.id) &&
+    ["PENDING_ADMIN_REVIEW", "PENDING_THREE_WAY_MATCH", "ON_HOLD"].includes(normalizedInvoiceStatus);
   const canApprove =
     isApprover &&
     invoice.currentApprovalLevel === normalizedUserRole &&
-    normalizedInvoiceStatus.startsWith("PENDING_") &&
-    normalizedInvoiceStatus !== "PENDING_THREE_WAY_MATCH" &&
-    normalizedInvoiceStatus !== "PENDING_ADMIN_REVIEW";
+    (normalizedInvoiceStatus === "ON_HOLD" ||
+      (normalizedInvoiceStatus.startsWith("PENDING_") &&
+        normalizedInvoiceStatus !== "PENDING_THREE_WAY_MATCH" &&
+        normalizedInvoiceStatus !== "PENDING_ADMIN_REVIEW"));
+  const canHold =
+    (isApprover || normalizedUserRole === ROLES.SUPER_ADMIN) &&
+    ["PENDING_THREE_WAY_MATCH", "PENDING_ADMIN_REVIEW", "PENDING_TEAM_LEAD", "PENDING_MANAGER", "PENDING_FINANCE_HEAD"].includes(normalizedInvoiceStatus);
+  const hasUploadedAttachment = Boolean(invoice.fileUrl || invoice.attachments?.length);
   const canCancel =
     normalizedUserRole === ROLES.CASE_MANAGER &&
     invoice.createdById === user.id &&
@@ -661,6 +725,16 @@ const InvoiceDetails = () => {
             <Printer size={16} /> Print
           </button>
 
+          {hasUploadedAttachment && (
+            <button
+              type="button"
+              onClick={() => handleOpenAttachment(invoice.fileName || invoice.attachments?.[0]?.original_file_name, true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 transition shadow-sm"
+            >
+              <Eye size={16} /> View Uploaded PDF
+            </button>
+          )}
+
           {canDownload ? (
             <button
               type="button"
@@ -673,6 +747,54 @@ const InvoiceDetails = () => {
             <span className="inline-flex items-center rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-700">
               No Download Perms
             </span>
+          )}
+
+          {canEditDraft && (
+            <button
+              type="button"
+              onClick={() => navigate(`/invoices/${id}/edit`)}
+              className="inline-flex items-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-50 shadow-sm"
+            >
+              <Edit3 size={16} /> Edit Draft
+            </button>
+          )}
+
+          {canSubmitDraft && (
+            <button
+              type="button"
+              onClick={handleSubmitDraftInvoice}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 shadow-sm"
+            >
+              <Send size={16} /> Submit Invoice
+            </button>
+          )}
+
+          {canVerifyMatch && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveModal("verifyMatch")}
+                disabled={!isOverallMatched}
+                title={isOverallMatched ? "Approve Three-Way Match & forward" : "Blocked: resolve or reject mismatches first"}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <CheckCircle size={16} /> Verify & Approve Match
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal("returnMatch")}
+                className="inline-flex items-center gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-2 text-sm font-semibold text-orange-800 transition hover:bg-orange-100 shadow-sm"
+              >
+                <RotateCcw size={16} /> Return for Correction
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal("rejectMatch")}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 shadow-sm"
+              >
+                <XCircle size={16} /> Reject
+              </button>
+            </>
           )}
 
           {canApprove && (
@@ -692,6 +814,16 @@ const InvoiceDetails = () => {
                 <XCircle size={16} /> Reject
               </button>
             </>
+          )}
+
+          {canHold && (
+            <button
+              type="button"
+              onClick={() => setActiveModal("hold")}
+              className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-600 shadow-sm"
+            >
+              <PauseCircle size={16} /> Hold
+            </button>
           )}
 
           {canCancel && (
@@ -762,8 +894,11 @@ const InvoiceDetails = () => {
             <div className="text-xs text-slate-600">
               <span className="font-semibold text-slate-700">Due Date:</span> {formatDate(invoice.dueDate) || "Not Available"}
             </div>
-            <div className="mt-2">
+            <div className="mt-2 flex flex-wrap justify-end gap-1.5">
               <StatusBadge status={invoice.status} />
+              {normalizedInvoiceStatus === "APPROVED" && String(invoice.paymentStatus || "").toUpperCase() === "UNPAID" && (
+                <StatusBadge status="PAYMENT_PENDING" />
+              )}
             </div>
           </div>
         </header>
@@ -1043,10 +1178,16 @@ const InvoiceDetails = () => {
                 <span className="text-slate-600">IGST Total</span>
                 <span className="font-semibold text-slate-900">{formatINR(summary.igstTotal)}</span>
               </div>
-              {Number(summary.otherCharges || 0) > 0 && (
+              {Number(summary.discount || 0) > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-slate-600">Other Charges</span>
-                  <span className="font-semibold text-slate-900">{formatINR(summary.otherCharges)}</span>
+                  <span className="text-slate-600">Discount</span>
+                  <span className="font-semibold text-emerald-700">- {formatINR(summary.discount)}</span>
+                </div>
+              )}
+              {Number(summary.otherCharges || summary.additionalCharges || 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Additional Charges</span>
+                  <span className="font-semibold text-slate-900">{formatINR(summary.otherCharges || summary.additionalCharges)}</span>
                 </div>
               )}
               {Number(summary.roundOff || 0) !== 0 && (
@@ -1133,16 +1274,22 @@ const InvoiceDetails = () => {
                       </p>
                     </div>
                   </div>
-                  {att.file_url && (
-                    <a
-                      href={att.file_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAttachment(att.original_file_name || att.stored_file_name, true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 shadow-sm"
                     >
-                      <Download size={13} /> View File
-                    </a>
-                  )}
+                      <Eye size={13} /> View File
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAttachment(att.original_file_name || att.stored_file_name, false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+                    >
+                      <Download size={13} /> Download
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1238,13 +1385,13 @@ const InvoiceDetails = () => {
               </p>
             </div>
             <label className="block text-xs font-semibold uppercase text-slate-700">
-              Remarks {["reject", "remark", "delete"].includes(activeModal) ? "*" : ""}
+              Remarks {["reject", "rejectMatch", "returnMatch", "hold", "remark", "delete"].includes(activeModal) ? "*" : ""}
               <textarea
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 placeholder="Include confirmation remarks or reason details..."
                 className="mt-2 h-24 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-600"
-                required={["reject", "remark", "delete"].includes(activeModal)}
+                required={["reject", "rejectMatch", "returnMatch", "hold", "remark", "delete"].includes(activeModal)}
               />
             </label>
             <div className="flex justify-end gap-3">
@@ -1259,14 +1406,14 @@ const InvoiceDetails = () => {
                 type="button"
                 onClick={handleAction}
                 className={`rounded-xl px-4 py-2 text-sm font-semibold capitalize text-white shadow-sm ${
-                  activeModal === "reject" || activeModal === "delete"
+                  activeModal === "reject" || activeModal === "rejectMatch" || activeModal === "delete"
                     ? "bg-rose-600 hover:bg-rose-700"
-                    : activeModal === "cancel"
+                    : activeModal === "cancel" || activeModal === "hold" || activeModal === "returnMatch"
                     ? "bg-amber-500 hover:bg-amber-600"
                     : "bg-emerald-600 hover:bg-emerald-700"
                 }`}
               >
-                Confirm {activeModal}
+                Confirm {activeModal === "verifyMatch" ? "Verification" : activeModal === "rejectMatch" ? "Reject Match" : activeModal === "returnMatch" ? "Return" : activeModal}
               </button>
             </div>
           </div>

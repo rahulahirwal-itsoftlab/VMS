@@ -20,9 +20,12 @@ export const INVOICE_STATUS = {
   // Step 5 — Finance Head approval (invoices > ₹1,00,000)
   PENDING_FINANCE_HEAD:    'PENDING_FINANCE_HEAD',
 
-  // Terminal States
+  // Hold, Payment Approval & Terminal States
+  ON_HOLD:                 'ON_HOLD',
+  PENDING_PAYMENT:         'PENDING_PAYMENT',
   APPROVED:                'APPROVED',
   REJECTED:                'REJECTED',
+  PARTIALLY_PAID:          'PARTIALLY_PAID',
   PAID:                    'PAID',
   CANCELLED:               'CANCELLED',
 };
@@ -47,9 +50,17 @@ export const ADMIN_REVIEW_STATUS = {
 
 // ─── Invoice Approval Amount Thresholds ──────────────────────────────────────
 export const INVOICE_APPROVAL_LIMITS = {
-  TEAM_LEAD_MAX: 10000,    // ≤ ₹10,000 → Team Lead only
-  FINANCE_HEAD_MIN: Number(process.env.FINANCE_HEAD_INVOICE_APPROVAL_THRESHOLD || 100000),
-  // > ₹1,00,000 → Team Lead + Manager + Finance Head
+  TEAM_LEAD_MAX: Number(
+    process.env.TEAM_LEAD_PAYMENT_APPROVAL_MAX ||
+      process.env.PAYMENT_TEAM_LEAD_APPROVAL_MAX ||
+      process.env.TEAM_LEAD_INVOICE_APPROVAL_THRESHOLD ||
+      10000,
+  ), // <= ₹10,000 -> Team Lead
+  FINANCE_HEAD_MIN: Number(
+    process.env.FINANCE_HEAD_PAYMENT_APPROVAL_THRESHOLD ||
+      process.env.FINANCE_HEAD_INVOICE_APPROVAL_THRESHOLD ||
+      100000,
+  ), // > ₹10,000 up to ₹1,00,000 -> Manager; > ₹1,00,000 -> Finance Head
 };
 
 /**
@@ -66,7 +77,7 @@ export const getRequiredInvoiceApprovalRole = (amount) => {
     return ROLES.TEAM_LEAD;
   }
 
-  if (invoiceAmount < INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
+  if (invoiceAmount <= INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
     return ROLES.MANAGER;
   }
 
@@ -136,7 +147,7 @@ export const getNextApprovalStatus = (amount, currentStatus) => {
     if (invoiceAmount <= INVOICE_APPROVAL_LIMITS.TEAM_LEAD_MAX) {
       return INVOICE_STATUS.PENDING_TEAM_LEAD;
     }
-    if (invoiceAmount < INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
+    if (invoiceAmount <= INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
       return INVOICE_STATUS.PENDING_MANAGER;
     }
     return INVOICE_STATUS.PENDING_FINANCE_HEAD;
@@ -150,7 +161,7 @@ export const getNextApprovalStatus = (amount, currentStatus) => {
   }
 
   if (s === INVOICE_STATUS.PENDING_MANAGER) {
-    if (invoiceAmount < INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
+    if (invoiceAmount <= INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
       return INVOICE_STATUS.APPROVED;
     }
     return INVOICE_STATUS.PENDING_FINANCE_HEAD;
@@ -168,7 +179,7 @@ export const getNextApprovalStatus = (amount, currentStatus) => {
     return INVOICE_STATUS.PENDING_MANAGER;
   }
   if (s === 'PENDING_L2') {
-    if (invoiceAmount < INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
+    if (invoiceAmount <= INVOICE_APPROVAL_LIMITS.FINANCE_HEAD_MIN) {
       return INVOICE_STATUS.APPROVED;
     }
     return INVOICE_STATUS.PENDING_FINANCE_HEAD;
@@ -202,7 +213,9 @@ export const isValidStatusTransition = (fromStatus, toStatus) => {
 
   const transitions = {
     [INVOICE_STATUS.DRAFT]: [
+      INVOICE_STATUS.DRAFT,
       INVOICE_STATUS.SUBMITTED,
+      INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
       INVOICE_STATUS.CANCELLED,
     ],
     [INVOICE_STATUS.SUBMITTED]: [
@@ -210,37 +223,66 @@ export const isValidStatusTransition = (fromStatus, toStatus) => {
       INVOICE_STATUS.CANCELLED,
     ],
     [INVOICE_STATUS.PENDING_THREE_WAY_MATCH]: [
+      INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
       INVOICE_STATUS.PENDING_ADMIN_REVIEW,
+      INVOICE_STATUS.ON_HOLD,
       INVOICE_STATUS.REJECTED,
       INVOICE_STATUS.CANCELLED,
     ],
     [INVOICE_STATUS.PENDING_ADMIN_REVIEW]: [
+      INVOICE_STATUS.PENDING_PAYMENT,
       INVOICE_STATUS.PENDING_TEAM_LEAD,
+      INVOICE_STATUS.PENDING_MANAGER,
+      INVOICE_STATUS.PENDING_FINANCE_HEAD,
+      INVOICE_STATUS.ON_HOLD,
       INVOICE_STATUS.REJECTED,
       INVOICE_STATUS.PENDING_THREE_WAY_MATCH, // Send back for re-matching
       INVOICE_STATUS.CANCELLED,
     ],
+    [INVOICE_STATUS.PENDING_PAYMENT]: [
+      INVOICE_STATUS.APPROVED,
+      INVOICE_STATUS.ON_HOLD,
+      INVOICE_STATUS.REJECTED,
+      INVOICE_STATUS.PARTIALLY_PAID,
+      INVOICE_STATUS.PAID,
+      INVOICE_STATUS.CANCELLED,
+    ],
     [INVOICE_STATUS.PENDING_TEAM_LEAD]: [
       INVOICE_STATUS.PENDING_MANAGER,
+      INVOICE_STATUS.ON_HOLD,
       INVOICE_STATUS.APPROVED,
       INVOICE_STATUS.REJECTED,
       INVOICE_STATUS.CANCELLED,
     ],
     [INVOICE_STATUS.PENDING_MANAGER]: [
       INVOICE_STATUS.PENDING_FINANCE_HEAD,
+      INVOICE_STATUS.ON_HOLD,
       INVOICE_STATUS.APPROVED,
       INVOICE_STATUS.REJECTED,
       INVOICE_STATUS.CANCELLED,
     ],
     [INVOICE_STATUS.PENDING_FINANCE_HEAD]: [
+      INVOICE_STATUS.ON_HOLD,
       INVOICE_STATUS.APPROVED,
       INVOICE_STATUS.REJECTED,
       INVOICE_STATUS.CANCELLED,
     ],
-    [INVOICE_STATUS.APPROVED]:   [],
-    [INVOICE_STATUS.REJECTED]:   [],
-    [INVOICE_STATUS.PAID]:       [],
-    [INVOICE_STATUS.CANCELLED]:  [],
+    [INVOICE_STATUS.ON_HOLD]: [
+      INVOICE_STATUS.PENDING_THREE_WAY_MATCH,
+      INVOICE_STATUS.PENDING_ADMIN_REVIEW,
+      INVOICE_STATUS.PENDING_PAYMENT,
+      INVOICE_STATUS.PENDING_TEAM_LEAD,
+      INVOICE_STATUS.PENDING_MANAGER,
+      INVOICE_STATUS.PENDING_FINANCE_HEAD,
+      INVOICE_STATUS.APPROVED,
+      INVOICE_STATUS.REJECTED,
+      INVOICE_STATUS.CANCELLED,
+    ],
+    [INVOICE_STATUS.APPROVED]:       [],
+    [INVOICE_STATUS.REJECTED]:       [],
+    [INVOICE_STATUS.PARTIALLY_PAID]: [],
+    [INVOICE_STATUS.PAID]:           [],
+    [INVOICE_STATUS.CANCELLED]:      [],
   };
 
   return (transitions[normalizedFrom] || []).includes(to);
@@ -255,11 +297,14 @@ export const getStatusLabel = (status) => {
     [INVOICE_STATUS.SUBMITTED]:               'Submitted',
     [INVOICE_STATUS.PENDING_THREE_WAY_MATCH]: 'PENDING THREE-WAY MATCH',
     [INVOICE_STATUS.PENDING_ADMIN_REVIEW]:    'Pending Admin Review',
+    [INVOICE_STATUS.PENDING_PAYMENT]:         'Pending Payment Approval',
     [INVOICE_STATUS.PENDING_TEAM_LEAD]:       'PENDING BY TEAM LEAD',
     [INVOICE_STATUS.PENDING_MANAGER]:         'PENDING BY MANAGER',
     [INVOICE_STATUS.PENDING_FINANCE_HEAD]:    'PENDING BY FINANCE HEAD',
+    [INVOICE_STATUS.ON_HOLD]:                 'On Hold',
     [INVOICE_STATUS.APPROVED]:                'Approved',
     [INVOICE_STATUS.REJECTED]:                'Rejected',
+    [INVOICE_STATUS.PARTIALLY_PAID]:          'Partially Paid',
     [INVOICE_STATUS.PAID]:                    'Paid',
     [INVOICE_STATUS.CANCELLED]:               'Cancelled',
     // Legacy

@@ -1,6 +1,7 @@
 import React from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { AUTH_STATUS, useAuth } from "../../context/AuthContext";
+import { canAccessPath, getRoutePermission } from "../../config/permissions";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
 import { isWarehouseAuthenticated } from "./warehouseAuth";
 
@@ -23,6 +24,20 @@ const WarehouseProtectedRoute = ({ children }) => {
       <Navigate
         to="/warehouse/login"
         state={{ from: location }}
+        replace
+      />
+    );
+  }
+
+  if (hasVmsAuth && !hasStaticAuth && !canAccessPath(user, location.pathname)) {
+    return (
+      <Navigate
+        to="/403"
+        state={{
+          from: location.pathname,
+          requiredPermission: getRoutePermission(location.pathname),
+          role: user?.role,
+        }}
         replace
       />
     );

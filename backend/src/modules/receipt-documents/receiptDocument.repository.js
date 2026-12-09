@@ -117,6 +117,7 @@ export const RECEIPT_LIST_INCLUDE = {
       id: true,
       code: true,
       name: true,
+      address: true,
       city: true,
       state: true,
       status: true,
@@ -209,17 +210,25 @@ export const RECEIPT_DETAIL_INCLUDE = {
 class ReceiptDocumentRepository {
   async generateReceiptNumber(tx = prisma) {
     try {
-      await tx.$executeRawUnsafe(
-        `CREATE SEQUENCE IF NOT EXISTS receipt_document_number_seq START WITH 1 INCREMENT BY 1;`,
-      );
       const res = await tx.$queryRawUnsafe(
         `SELECT nextval('receipt_document_number_seq')::text AS seq`,
       );
       const seq = String(res?.[0]?.seq || '1').padStart(5, '0');
       return `GRN-${new Date().getFullYear()}-${seq}`;
     } catch {
-      const rand = Math.floor(10000 + Math.random() * 90000);
-      return `GRN-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}${rand}`.slice(0, 22);
+      try {
+        await tx.$executeRawUnsafe(
+          `CREATE SEQUENCE IF NOT EXISTS receipt_document_number_seq START WITH 1 INCREMENT BY 1;`,
+        );
+        const res = await tx.$queryRawUnsafe(
+          `SELECT nextval('receipt_document_number_seq')::text AS seq`,
+        );
+        const seq = String(res?.[0]?.seq || '1').padStart(5, '0');
+        return `GRN-${new Date().getFullYear()}-${seq}`;
+      } catch {
+        const rand = Math.floor(10000 + Math.random() * 90000);
+        return `GRN-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}${rand}`.slice(0, 22);
+      }
     }
   }
 
@@ -253,7 +262,7 @@ class ReceiptDocumentRepository {
       } else if (upper === RECEIPT_STATUS.DRAFT) {
         where.status = { in: [RECEIPT_STATUS.DRAFT, 'draft'] };
       } else if (upper === RECEIPT_STATUS.ACCEPTED) {
-        where.status = { in: [RECEIPT_STATUS.ACCEPTED, 'accepted', 'completed'] };
+        where.status = { in: [RECEIPT_STATUS.ACCEPTED, 'accepted', 'APPROVED', 'approved', 'completed'] };
       } else {
         where.status = { in: [upper, upper.toLowerCase()] };
       }

@@ -1,13 +1,19 @@
-import { ArrowLeft, ChevronDown, Download, Eye, FileText, Trash2, Upload } from "lucide-react";
-import { Component, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Eye, FileText, FileUp, RotateCcw, Save, ScanLine, Send, Trash2, Upload } from "lucide-react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
+import api from "../../api/axios";
 import {
   createInvoice,
+  downloadUploadedAttachment,
   getApprovedPurchaseOrdersForInvoice,
+  getApprovedVendorsForInvoice,
+  getInvoiceById,
+  getNextInvoiceNumber,
   getOcrInvoiceDraft,
   getPurchaseOrderForInvoice,
   startInvoiceOcrJob,
+  updateInvoice,
   waitForOcrInvoiceDraft,
 } from "../../services/invoiceService";
 
@@ -134,6 +140,53 @@ const companyName = import.meta.env.VITE_COMPANY_NAME || "";
 const companyGst = import.meta.env.VITE_COMPANY_GST || "";
 const companyAddress = import.meta.env.VITE_COMPANY_ADDRESS || "";
 const MAX_INVOICE_FILE_SIZE = 20 * 1024 * 1024;
+const INVOICE_DRAFT_STORAGE_KEY = "vms_invoice_drafts_v1";
+
+const readSavedModeDraft = (modeKey) => {
+  try {
+    const raw = window.sessionStorage.getItem(INVOICE_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.[modeKey] || null;
+  } catch {
+    return null;
+  }
+};
+
+const writeSavedModeDraft = (modeKey, draftPayload) => {
+  try {
+    const raw = window.sessionStorage.getItem(INVOICE_DRAFT_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = { ...(parsed && typeof parsed === "object" ? parsed : {}), [modeKey]: draftPayload };
+    window.sessionStorage.setItem(INVOICE_DRAFT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore sessionStorage quota errors
+  }
+};
+
+const clearSavedModeDraft = (modeKey) => {
+  try {
+    const raw = window.sessionStorage.getItem(INVOICE_DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    delete parsed[modeKey];
+    if (Object.keys(parsed).length === 0) {
+      window.sessionStorage.removeItem(INVOICE_DRAFT_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(INVOICE_DRAFT_STORAGE_KEY, JSON.stringify(parsed));
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const resolveBackendFileUrl = (fileUrl) => {
+  if (!fileUrl) return null;
+  if (/^https?:/i.test(fileUrl)) return fileUrl;
+  const base = String(api?.defaults?.baseURL || "").replace(new RegExp("/api/?$"), "");
+  return `${base}${fileUrl.startsWith("/") ? "" : "/"}${fileUrl}`;
+};
 const INVOICE_CATEGORIES = [
   { value: "TAX_INVOICE", label: "Tax Invoice" },
   { value: "PROFORMA_INVOICE", label: "Proforma Invoice" },
@@ -166,9 +219,20 @@ const formatDate = (value) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "-" : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
-const isSupportedInvoiceFile = (file) => ["application/pdf", "image/png", "image/jpeg", "image/tiff"].includes(file?.type);
+const SUPPORTED_INVOICE_MIMES = new Set(["application/pdf", "application/x-pdf", "image/png", "image/jpeg", "image/jpg", "image/tiff"]);
+const isSupportedInvoiceFile = (file) => {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase().trim();
+  const name = String(file.name || "").toLowerCase().trim();
+  if (mime && SUPPORTED_INVOICE_MIMES.has(mime)) return true;
+  return /\.(pdf|png|jpe?g|tiff?)$/i.test(name);
+};
 const formatFileSize = (size) => `${(Number(size || 0) / 1024 / 1024).toFixed(2)} MB`;
 const firstValue = (...values) => values.find((value) => value !== undefined && value !== null && value !== "");
+const cleanIdString = (value) => {
+  const s = String(value ?? "").trim();
+  return !s || s === "undefined" || s === "null" ? "" : s;
+};
 const toNumber = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -342,18 +406,79 @@ const recalculateInvoiceSummary = (items = [], baseSummary = {}) => {
     invoiceTotal: grandTotal,
   };
 };
-const buildInvoiceDraftFromSources = ({ ocrData = null, purchaseOrder = null, preferOcr = false } = {}) => {
+const APPROVED_GRN_STATUSES = new Set([
+  "APPROVED",
+  "ACCEPTED",
+  "PARTIALLY_ACCEPTED",
+  "COMPLETED",
+  "POSTED",
+]);
+
+const getEligibleGrns = (purchaseOrder) => {
+  const list = purchaseOrder?.grns || purchaseOrder?.goodsReceiptNotes || [];
+  return list.filter((g) => APPROVED_GRN_STATUSES.has(String(g?.grnStatus || g?.status || "").toUpperCase()));
+};
+
+const matchGrnItemToPoItem = (poItem, grnItems = [], index = 0) => {
+  if (!Array.isArray(grnItems) || !grnItems.length) return null;
+  const poItemId = poItem?.poItemId || poItem?.id || null;
+  const poCode = String(poItem?.itemCode || poItem?.item_code || "").trim().toLowerCase();
+  const poName = String(poItem?.itemName || poItem?.description || "").trim().toLowerCase();
+  return (
+    grnItems.find((gi) => poItemId && (gi.poItemId === poItemId || gi.po_item_id === poItemId)) ||
+    (poCode ? grnItems.find((gi) => String(gi.itemCode || gi.item_code || "").trim().toLowerCase() === poCode) : null) ||
+    (poName ? grnItems.find((gi) => String(gi.itemName || gi.item_name || "").trim().toLowerCase() === poName) : null) ||
+    (grnItems.length === 1 && index === 0 ? grnItems[0] : grnItems[index] || null)
+  );
+};
+
+const buildInvoiceDraftFromSources = ({ ocrData = null, purchaseOrder = null, grn = null, preferOcr = false } = {}) => {
   const extracted = ocrData?.extractedData || {};
   const rawOcrItems = extracted.items || extracted.lineItems || [];
   const ocrItems = rawOcrItems.map((item, index) => recalculateInvoiceItem(normalizeInvoiceItemForForm(item, index)));
-  const poItems = (purchaseOrder?.items || []).map((item, index) => recalculateInvoiceItem(normalizeInvoiceItemForForm(item, index)));
+  const grnItems = grn?.items || grn?.line_items || [];
+  const poItems = (purchaseOrder?.items || []).map((item, index) => {
+    const matchedGrn = matchGrnItemToPoItem(item, grnItems, index);
+    const poQuantity = toNumber(firstValue(item.poQuantity, item.quantity, item.qty));
+    const orderedQuantity = toNumber(firstValue(matchedGrn?.orderedQuantity, matchedGrn?.ordered_quantity, poQuantity));
+    const receivedQuantity = toNumber(firstValue(matchedGrn?.receivedQuantity, matchedGrn?.received_quantity));
+    const hasAccepted = matchedGrn && (
+      (matchedGrn.acceptedQuantity !== undefined && matchedGrn.acceptedQuantity !== null) ||
+      (matchedGrn.accepted_quantity !== undefined && matchedGrn.accepted_quantity !== null)
+    );
+    const acceptedQuantity = hasAccepted
+      ? toNumber(firstValue(matchedGrn?.acceptedQuantity, matchedGrn?.accepted_quantity))
+      : poQuantity;
+    const rejectedQuantity = toNumber(firstValue(matchedGrn?.rejectedQuantity, matchedGrn?.rejected_quantity));
+    const mappedQuantity = grn
+      ? (acceptedQuantity > 0 ? acceptedQuantity : (receivedQuantity > 0 ? receivedQuantity : poQuantity))
+      : poQuantity;
+    const unitPrice = toNumber(firstValue(item.unitPrice, item.unit_price, item.rate, matchedGrn?.unitPrice, matchedGrn?.unit_price));
+    const mappedTaxable = roundCurrency(mappedQuantity * unitPrice);
+    const normalized = normalizeInvoiceItemForForm({
+      ...item,
+      quantity: mappedQuantity,
+      poQuantity,
+      orderedQuantity,
+      receivedQuantity,
+      acceptedQuantity,
+      rejectedQuantity,
+      unitPrice,
+      taxableAmount: mappedTaxable,
+    }, index);
+    return recalculateInvoiceItem(normalized, "quantity");
+  });
   const items = preferOcr && ocrItems.length ? ocrItems : poItems.length ? poItems : ocrItems;
   const sourceSummary = preferOcr && Object.keys(extracted.totals || {}).length
     ? normalizeSummaryForForm(extracted.totals, items, purchaseOrder?.amount)
     : normalizeSummaryForForm(purchaseOrder?.taxSummary || {}, items, purchaseOrder?.amount);
+  const itemsSubtotal = roundCurrency(items.reduce((sum, it) => sum + toNumber(it.taxableAmount), 0));
+  const keepRoundOff = !preferOcr && roundCurrency(itemsSubtotal) === roundCurrency(toNumber(sourceSummary.subtotal))
+    ? toNumber(sourceSummary.roundOff)
+    : 0;
   return {
     items,
-    summary: recalculateInvoiceSummary(items, sourceSummary),
+    summary: recalculateInvoiceSummary(items, { ...sourceSummary, roundOff: keepRoundOff }),
   };
 };
 const normalizeSummaryForForm = (summary = {}, items = [], fallbackAmount = 0) => {
@@ -427,10 +552,39 @@ const ItemInput = ({ label, value, onChange, type = "text", step = "any" }) => (
 const InvoiceCreate = () => {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { draftId } = useParams();
-  // OCR invoice creation temporarily disabled on frontend.
-  // Keep isOcrRoute strictly false to force Manual Invoice Creation.
-  const isOcrRoute = false; // pathname.includes('/create/ocr') || pathname === '/invoices/ocr';
+  const { id: editInvoiceId, draftId } = useParams();
+  const isEditMode = Boolean(editInvoiceId && pathname.includes("/edit"));
+  const isOcrRoute = !isEditMode && (pathname.includes("/create/ocr") || pathname === "/invoices/ocr" || Boolean(draftId));
+  const activeModeKey = isOcrRoute ? "OCR" : "MANUAL";
+  const initialDraft = useMemo(
+    () => (!isEditMode && !draftId ? readSavedModeDraft(activeModeKey) : null),
+    // Evaluate once on mount for the active mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const buildDefaultFormData = (ocrMode = isOcrRoute) => ({
+    purchaseOrderId: "",
+    grnId: "",
+    ocrDocumentId: "",
+    ocrDraftId: "",
+    ocrExtractionId: "",
+    ocrStatus: "",
+    ocrProcessingStatus: "",
+    invoiceNumber: "",
+    invoiceCreationMethod: ocrMode ? "OCR" : "MANUAL",
+    invoiceDate: new Date().toISOString().split("T")[0],
+    dueDate: "",
+    receiptDate: new Date().toISOString().split("T")[0],
+    priority: "STANDARD",
+    invoiceSource: ocrMode ? "UPLOADED_PDF" : "MANUAL_ENTRY",
+    invoiceCategory: "TAX_INVOICE",
+    currency: "INR",
+    paymentTerms: "",
+    description: "",
+    remarks: "",
+    invoiceFile: null,
+    supportingDocuments: [],
+  });
   const dropdownRef = useRef(null);
   const loadedOcrDraftRef = useRef(null);
   const validationPanelRef = useRef(null);
@@ -445,45 +599,77 @@ const InvoiceCreate = () => {
   const gstRef = useRef(null);
   const ocrPollingAbortRef = useRef(null);
   const poSelectionRequestRef = useRef(0);
-  const skipNextSearchRef = useRef(false);
+  const skipNextSearchRef = useRef(Boolean(initialDraft?.selectedPurchaseOrder));
+  const [vendors, setVendors] = useState([]);
+  const [loadingVendors, setLoadingVendors] = useState(false);
+  const [selectedVendorFilterId, setSelectedVendorFilterId] = useState(() => initialDraft?.selectedVendorFilterId || "");
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [manualFileStatus, setManualFileStatus] = useState({ state: "idle", message: "", progress: 0 });
+  const manualFileInputRef = useRef(null);
+  const ocrFileInputRef = useRef(null);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => initialDraft?.search || "");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [loadingPurchaseOrders, setLoadingPurchaseOrders] = useState(false);
   const [loadingPurchaseOrderDetails, setLoadingPurchaseOrderDetails] = useState(false);
   const [poDetailsError, setPoDetailsError] = useState(null);
-  const [selectedPurchaseOrder, setSelectedPurchaseOrder] = useState(null);
+  const [selectedPurchaseOrder, setSelectedPurchaseOrder] = useState(() => initialDraft?.selectedPurchaseOrder || null);
+  const [loadingEditInvoice, setLoadingEditInvoice] = useState(false);
+  const [editingInvoiceStatus, setEditingInvoiceStatus] = useState(null);
+  const [existingAttachmentName, setExistingAttachmentName] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [validationErrors, setValidationErrors] = useState([]);
   const [creationError, setCreationError] = useState(null);
-  const [ocrNotice, setOcrNotice] = useState("");
+  const [ocrNotice, setOcrNotice] = useState(() => initialDraft?.ocrNotice || "");
   const [ocrProcessing, setOcrProcessing] = useState(false);
-  const [ocrStep, setOcrStep] = useState("IDLE");
+  const [ocrStep, setOcrStep] = useState(() => initialDraft?.ocrStep || "IDLE");
   const [ocrJobProgress, setOcrJobProgress] = useState(0);
-  const [ocrResultData, setOcrResultData] = useState(null);
+  const [ocrResultData, setOcrResultData] = useState(() => initialDraft?.ocrResultData || null);
   const [createdInvoiceSuccessData, setCreatedInvoiceSuccessData] = useState(null);
-  const [invoiceDraftItems, setInvoiceDraftItems] = useState([]);
-  const [invoiceDraftTotals, setInvoiceDraftTotals] = useState(() => recalculateInvoiceSummary([]));
+  const [invoiceDraftItems, setInvoiceDraftItems] = useState(() => initialDraft?.invoiceDraftItems || []);
+  const [invoiceDraftTotals, setInvoiceDraftTotals] = useState(
+    () => initialDraft?.invoiceDraftTotals || recalculateInvoiceSummary([])
+  );
 
-
-  const [formData, setFormData] = useState({
-    purchaseOrderId: "",
-    invoiceNumber: "",
+  const [formData, setFormData] = useState(() => ({
+    ...buildDefaultFormData(isOcrRoute),
+    ...(initialDraft?.formData || {}),
+    ocrDocumentId: cleanIdString(firstValue(
+      initialDraft?.formData?.ocrDocumentId,
+      initialDraft?.ocrResultData?.ocrDocumentId,
+      initialDraft?.ocrResultData?.ocrDocument?.id,
+      initialDraft?.ocrResultData?.ocrDraft?.ocrDocumentId,
+    )),
+    ocrDraftId: cleanIdString(firstValue(
+      initialDraft?.formData?.ocrDraftId,
+      initialDraft?.ocrResultData?.draftId,
+      initialDraft?.ocrResultData?.id,
+      initialDraft?.ocrResultData?.ocrDraft?.id,
+    )),
     invoiceCreationMethod: isOcrRoute ? "OCR" : "MANUAL",
-    invoiceDate: new Date().toISOString().split("T")[0],
-    dueDate: "",
-    receiptDate: new Date().toISOString().split("T")[0],
-    priority: "STANDARD",
     invoiceSource: isOcrRoute ? "UPLOADED_PDF" : "MANUAL_ENTRY",
-    invoiceCategory: "TAX_INVOICE",
-    currency: "INR",
-    remarks: "",
     invoiceFile: null,
     supportingDocuments: [],
-  });
-
+  }));
 
   const [fetchError, setFetchError] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingVendors(true);
+    getApprovedVendorsForInvoice({ limit: 100 })
+      .then((list) => {
+        if (active) setVendors(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingVendors(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (skipNextSearchRef.current) {
@@ -491,13 +677,17 @@ const InvoiceCreate = () => {
       return undefined;
     }
     let active = true;
-    console.debug("[InvoiceCreate] search state changed", { search });
+    console.debug("[InvoiceCreate] search/vendor state changed", { search, selectedVendorFilterId });
     const timer = window.setTimeout(async () => {
       setLoadingPurchaseOrders(true);
       setFetchError(null);
       try {
-        console.debug("[InvoiceCreate] Triggering API request for PO list with search query", { search });
-        const data = await getApprovedPurchaseOrdersForInvoice({ search, limit: 25 });
+        console.debug("[InvoiceCreate] Triggering API request for PO list with search query", { search, selectedVendorFilterId });
+        const data = await getApprovedPurchaseOrdersForInvoice({
+          search,
+          ...(selectedVendorFilterId ? { vendorId: selectedVendorFilterId } : {}),
+          limit: 25,
+        });
         console.debug("[InvoiceCreate] Mapped PO list received successfully", { count: data.length });
         if (active) setPurchaseOrders(data);
       } catch (error) {
@@ -515,7 +705,49 @@ const InvoiceCreate = () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [search]);
+  }, [search, selectedVendorFilterId]);
+
+  useEffect(() => {
+    if (isEditMode || createdInvoiceSuccessData) return;
+    const hasProgress = Boolean(
+      formData.purchaseOrderId ||
+      selectedPurchaseOrder?.id ||
+      selectedVendorFilterId ||
+      ocrResultData?.ocrDocument?.id ||
+      ocrResultData?.draftId ||
+      formData.description?.trim() ||
+      formData.remarks?.trim() ||
+      invoiceDraftItems.length > 0
+    );
+    if (!hasProgress) return;
+    const serializableFormData = { ...formData };
+    delete serializableFormData.invoiceFile;
+    delete serializableFormData.supportingDocuments;
+    writeSavedModeDraft(activeModeKey, {
+      formData: serializableFormData,
+      selectedVendorFilterId,
+      selectedPurchaseOrder,
+      search,
+      invoiceDraftItems,
+      invoiceDraftTotals,
+      ocrResultData,
+      ocrStep,
+      ocrNotice,
+    });
+  }, [
+    isEditMode,
+    createdInvoiceSuccessData,
+    activeModeKey,
+    formData,
+    selectedVendorFilterId,
+    selectedPurchaseOrder,
+    search,
+    invoiceDraftItems,
+    invoiceDraftTotals,
+    ocrResultData,
+    ocrStep,
+    ocrNotice,
+  ]);
 
   useEffect(() => {
     const onPointerDown = (event) => {
@@ -523,9 +755,140 @@ const InvoiceCreate = () => {
         setDropdownOpen(false);
       }
     };
+    // Prevent the browser from navigating away to a dropped PDF or opening a blank tab
+    // anywhere on the invoice creation page (outside or inside the dropzone).
+    const preventWindowFileNavigation = (event) => {
+      event.preventDefault();
+    };
     window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
+    window.addEventListener("dragenter", preventWindowFileNavigation);
+    window.addEventListener("dragover", preventWindowFileNavigation);
+    window.addEventListener("drop", preventWindowFileNavigation);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("dragenter", preventWindowFileNavigation);
+      window.removeEventListener("dragover", preventWindowFileNavigation);
+      window.removeEventListener("drop", preventWindowFileNavigation);
+    };
   }, []);
+
+  useEffect(() => {
+    if (isEditMode) return;
+    let active = true;
+    getNextInvoiceNumber()
+      .then((nextNo) => {
+        if (active && nextNo) {
+          setFormData((prev) => (prev.invoiceNumber ? prev : { ...prev, invoiceNumber: nextNo }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isEditMode]);
+
+  useEffect(() => {
+    if (!isEditMode || !editInvoiceId) return;
+    let active = true;
+    const loadExistingInvoice = async () => {
+      setLoadingEditInvoice(true);
+      try {
+        const inv = await getInvoiceById(editInvoiceId);
+        if (!active || !inv) return;
+        setEditingInvoiceStatus(inv.status || "DRAFT");
+        setExistingAttachmentName(inv.fileName || (inv.fileUrl ? inv.fileUrl.split("/").pop() : null));
+        let poDetail = null;
+        if (inv.purchaseOrderId) {
+          try {
+            poDetail = await getPurchaseOrderForInvoice(inv.purchaseOrderId);
+          } catch {
+            poDetail = inv.purchaseOrder || null;
+          }
+        }
+        if (!active) return;
+        if (poDetail) {
+          setSelectedPurchaseOrder(poDetail);
+          skipNextSearchRef.current = true;
+          setSearch(`${poDetail.poNumber || ""} - ${poDetail.vendorName || inv.vendorName || "Vendor"}`.trim());
+        }
+        const resolvedGrnId =
+          inv.grnId ||
+          inv.grn?.id ||
+          getEligibleGrns(poDetail)[0]?.id ||
+          "";
+        const selectedGrnObj = (poDetail?.grns || []).find((g) => g.id === resolvedGrnId) || inv.grn || null;
+        const grnItems = selectedGrnObj?.items || selectedGrnObj?.line_items || [];
+        const poItems = poDetail?.items || [];
+        const toDateInput = (d) => {
+          if (!d) return "";
+          const dt = new Date(d);
+          return Number.isNaN(dt.getTime()) ? "" : dt.toISOString().split("T")[0];
+        };
+        if (poDetail?.vendorId || inv.vendorId) {
+          setSelectedVendorFilterId(poDetail?.vendorId || inv.vendorId);
+        }
+        setFormData((prev) => ({
+          ...prev,
+          purchaseOrderId: inv.purchaseOrderId || "",
+          grnId: resolvedGrnId,
+          ocrDocumentId: cleanIdString(firstValue(inv.ocrDocumentId, inv.ocrExtractedData?.documentId, prev.ocrDocumentId)),
+          ocrDraftId: cleanIdString(firstValue(inv.ocrDraftId, inv.ocrExtractedData?.draftId, prev.ocrDraftId)),
+          ocrStatus: firstValue(inv.ocrStatus, prev.ocrStatus, ""),
+          ocrProcessingStatus: (inv.ocrDocumentId || inv.ocrExtractedData?.documentId) ? "COMPLETED" : prev.ocrProcessingStatus,
+          invoiceNumber: inv.invoiceNumber || "",
+          invoiceCreationMethod: inv.invoiceCreationMethod || prev.invoiceCreationMethod,
+          invoiceSource: inv.invoiceSource || prev.invoiceSource,
+          invoiceDate: toDateInput(inv.invoiceDate) || prev.invoiceDate,
+          dueDate: toDateInput(inv.dueDate) || "",
+          receiptDate: toDateInput(inv.grnDate) || prev.receiptDate,
+          paymentTerms: inv.paymentTerms || poDetail?.paymentTerms || "",
+          description: inv.description || "",
+          remarks: inv.remarks || "",
+          invoiceCategory: inv.invoiceCategory || "TAX_INVOICE",
+          currency: inv.currency || poDetail?.currency || "INR",
+        }));
+
+        const savedItems = Array.isArray(inv.items) && inv.items.length ? inv.items : poItems;
+        const mappedItems = savedItems.map((item, index) => {
+          const matchingPo = poItems.find(
+            (pi) =>
+              (item.itemCode && pi.itemCode === item.itemCode) ||
+              (item.itemName && String(pi.itemName || "").toLowerCase() === String(item.itemName || "").toLowerCase())
+          ) || poItems[index];
+          const matchedGrn = matchGrnItemToPoItem(matchingPo || item, grnItems, index);
+          const normalized = normalizeInvoiceItemForForm({
+            ...item,
+            poQuantity: toNumber(firstValue(item.poQuantity, matchingPo?.quantity, item.quantity)),
+            orderedQuantity: toNumber(firstValue(matchedGrn?.orderedQuantity, matchedGrn?.ordered_quantity, matchingPo?.quantity)),
+            receivedQuantity: toNumber(firstValue(matchedGrn?.receivedQuantity, matchedGrn?.received_quantity)),
+            acceptedQuantity: matchedGrn
+              ? toNumber(firstValue(matchedGrn?.acceptedQuantity, matchedGrn?.accepted_quantity))
+              : toNumber(firstValue(matchingPo?.quantity, item.quantity)),
+            rejectedQuantity: toNumber(firstValue(matchedGrn?.rejectedQuantity, matchedGrn?.rejected_quantity)),
+          }, index);
+          return recalculateInvoiceItem(normalized);
+        });
+        setInvoiceDraftItems(mappedItems);
+        setInvoiceDraftTotals(
+          recalculateInvoiceSummary(mappedItems, {
+            discount: toNumber(inv.discount ?? inv.taxSummary?.discount),
+            otherCharges: toNumber(inv.additionalCharges ?? inv.taxSummary?.otherCharges),
+            roundOff: toNumber(inv.taxSummary?.roundOff),
+          })
+        );
+      } catch (err) {
+        if (active) {
+          notify.error(getErrorMessage(err, "Unable to load draft invoice for editing."));
+        }
+      } finally {
+        if (active) setLoadingEditInvoice(false);
+      }
+    };
+    loadExistingInvoice();
+    return () => {
+      active = false;
+    };
+  }, [editInvoiceId, isEditMode]);
 
   useEffect(() => {
     if (!isOcrRoute) return;
@@ -597,9 +960,68 @@ const InvoiceCreate = () => {
     if (typeof target?.focus === "function") target.focus({ preventScroll: true });
   };
 
-  const validateBeforeSubmit = () => {
+  const eligibleGrns = useMemo(() => getEligibleGrns(selectedPurchaseOrder), [selectedPurchaseOrder]);
+  const selectedGrn = useMemo(() => {
+    const allGrns = selectedPurchaseOrder?.grns || [];
+    if (formData.grnId) {
+      return allGrns.find((g) => g.id === formData.grnId) || eligibleGrns[0] || null;
+    }
+    return eligibleGrns[0] || null;
+  }, [selectedPurchaseOrder, formData.grnId, eligibleGrns]);
+
+  const mismatchWarnings = useMemo(() => {
+    if (!selectedPurchaseOrder || !invoiceDraftItems.length) return [];
+    const warnings = [];
+    invoiceDraftItems.forEach((item, index) => {
+      const qty = toNumber(item.quantity);
+      const poQty = toNumber(item.poQuantity ?? item.orderedQuantity);
+      const accQty = toNumber(item.acceptedQuantity);
+      const label = item.itemName || item.itemCode || `Item ${index + 1}`;
+      if (selectedGrn && qty > accQty) {
+        warnings.push(`${label}: Entered quantity (${qty}) exceeds GRN accepted quantity (${accQty}).`);
+      } else if (poQty > 0 && qty !== poQty) {
+        warnings.push(`${label}: Entered quantity (${qty}) differs from PO ordered quantity (${poQty}).`);
+      }
+    });
+    const poGrand = toNumber(selectedPurchaseOrder?.taxSummary?.grandTotal ?? selectedPurchaseOrder?.amount);
+    const invGrand = toNumber(invoiceDraftTotals?.grandTotal);
+    if (poGrand > 0 && Math.abs(poGrand - invGrand) > 0.5) {
+      warnings.push(
+        `Invoice grand total (${currency(invGrand)}) differs from PO total (${currency(poGrand)}). Three-Way Matching will flag this variance.`
+      );
+    }
+    return warnings;
+  }, [selectedPurchaseOrder, selectedGrn, invoiceDraftItems, invoiceDraftTotals]);
+
+  const isOcrModeActive = isOcrRoute || formData.invoiceCreationMethod === "OCR";
+  const resolvedOcrDocumentId = cleanIdString(
+    firstValue(
+      formData.ocrDocumentId,
+      ocrResultData?.ocrDocumentId,
+      ocrResultData?.ocrDocument?.id,
+      ocrResultData?.ocrDraft?.ocrDocumentId,
+    )
+  );
+  const resolvedOcrDraftId = cleanIdString(
+    firstValue(
+      formData.ocrDraftId,
+      ocrResultData?.draftId,
+      ocrResultData?.id,
+      ocrResultData?.ocrDraft?.id,
+    )
+  );
+  const hasSavedOcrReference = Boolean(resolvedOcrDocumentId || resolvedOcrDraftId);
+
+  const validateBeforeSubmit = ({ asDraft = false } = {}) => {
     const errors = [];
     const add = (field, label, message) => errors.push({ field, label, message });
+
+    if (isOcrModeActive && !hasSavedOcrReference) {
+      add("invoiceAttachment", "Invoice PDF", "Upload and process a vendor invoice PDF before saving or submitting.");
+    }
+    if (isOcrModeActive && formData.ocrProcessingStatus === "FAILED") {
+      add("invoiceAttachment", "Invoice PDF", "OCR processing failed. Please re-upload a valid PDF, retry extraction, or use Manual Entry.");
+    }
 
     const rawPoId = String(formData.purchaseOrderId || "").trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawPoId);
@@ -607,14 +1029,17 @@ const InvoiceCreate = () => {
     if (!rawPoId || !isUuid || rawPoId === "undefined" || rawPoId === "null") {
       add("purchaseOrder", "Purchase Order", "Purchase Order is required. Select a valid Purchase Order from database.");
     }
-    if (formData.invoiceCreationMethod !== "OCR" && !String(formData.invoiceNumber || "").trim()) {
-      add("invoiceNumber", "Invoice Number", "Invoice Number is required for manual invoice creation.");
+    if (!asDraft && !String(formData.invoiceNumber || "").trim()) {
+      add("invoiceNumber", "Invoice Number", "Invoice Number is required for invoice submission.");
     }
-    if (!formData.invoiceDate) {
+    if (!asDraft && !formData.invoiceDate) {
       add("invoiceDate", "Invoice Date", "Invoice Date is required.");
     }
-    if (!formData.dueDate) {
+    if (!asDraft && !formData.dueDate) {
       add("dueDate", "Invoice Due Date", "Invoice Due Date is required.");
+    }
+    if (!asDraft && formData.invoiceDate && formData.dueDate && formData.dueDate < formData.invoiceDate) {
+      add("dueDate", "Invoice Due Date", "Due Date cannot be earlier than Invoice Date.");
     }
 
     if (loadingPurchaseOrderDetails) {
@@ -627,7 +1052,7 @@ const InvoiceCreate = () => {
       add("invoiceAttachment", "Invoice Attachment", "Invoice file must be 20 MB or smaller.");
     }
 
-    if (selectedPurchaseOrder) {
+    if (!asDraft && selectedPurchaseOrder) {
       const vendorName = selectedPurchaseOrder.vendorName || selectedPurchaseOrder.vendor;
       if (!selectedPurchaseOrder.vendorId && !selectedPurchaseOrder.vendor_id) {
         add("vendor", "Vendor", "Vendor could not be matched. Please select a valid Vendor.");
@@ -689,8 +1114,8 @@ const InvoiceCreate = () => {
     return true;
   };
 
-  const initializeInvoiceDraft = ({ ocrData = ocrResultData, purchaseOrder = selectedPurchaseOrder, preferOcr = isOcrRoute } = {}) => {
-    const draft = buildInvoiceDraftFromSources({ ocrData, purchaseOrder, preferOcr });
+  const initializeInvoiceDraft = ({ ocrData = ocrResultData, purchaseOrder = selectedPurchaseOrder, grn = null, preferOcr = isOcrRoute } = {}) => {
+    const draft = buildInvoiceDraftFromSources({ ocrData, purchaseOrder, grn, preferOcr });
     setInvoiceDraftItems(draft.items);
     setInvoiceDraftTotals(draft.summary);
     console.info("[Invoice] Initial invoice items", {
@@ -747,6 +1172,35 @@ const InvoiceCreate = () => {
     });
   };
 
+  const handleSummaryChargeChange = (field, value) => {
+    const numeric = Math.max(0, toNumber(value));
+    setInvoiceDraftTotals((prev) =>
+      recalculateInvoiceSummary(invoiceDraftItems, {
+        ...prev,
+        [field]: numeric,
+        roundOff: 0,
+      })
+    );
+  };
+
+  const handleGrnChange = (nextGrnId) => {
+    const grnObj = (selectedPurchaseOrder?.grns || []).find((g) => g.id === nextGrnId) || null;
+    const grnDateStr = grnObj?.receiptDate || grnObj?.grnDate || grnObj?.received_date;
+    setFormData((prev) => ({
+      ...prev,
+      grnId: nextGrnId || "",
+      receiptDate: grnDateStr ? new Date(grnDateStr).toISOString().split("T")[0] : prev.receiptDate,
+    }));
+    if (selectedPurchaseOrder) {
+      initializeInvoiceDraft({
+        ocrData: ocrResultData,
+        purchaseOrder: selectedPurchaseOrder,
+        grn: grnObj,
+        preferOcr: false,
+      });
+    }
+  };
+
 
   const applyServerValidationErrors = (error) => {
     const serverErrors = error?.response?.data?.errors;
@@ -794,40 +1248,180 @@ const InvoiceCreate = () => {
     return true;
   };
 
-  const setInvoiceFile = (file) => {
+  const handleVendorFilterChange = (nextVendorId) => {
+    setSelectedVendorFilterId(nextVendorId);
     setCreationError(null);
-    setFormData((prev) => ({ ...prev, invoiceFile: file || null }));
-    if (!file) {
-      ocrUI("File selected", { selected: false });
-      setOcrNotice("");
-      setOcrResultData(null);
+    if (
+      nextVendorId &&
+      selectedPurchaseOrder &&
+      (selectedPurchaseOrder.vendorId || selectedPurchaseOrder.vendor_id) !== nextVendorId
+    ) {
+      skipNextSearchRef.current = false;
+      setSearch("");
+      setSelectedPurchaseOrder(null);
+      setFormData((prev) => ({ ...prev, purchaseOrderId: "", grnId: "" }));
       setInvoiceDraftItems([]);
       setInvoiceDraftTotals(recalculateInvoiceSummary([]));
+    }
+    setDropdownOpen(true);
+  };
+
+  const resetCurrentDraft = () => {
+    clearSavedModeDraft(activeModeKey);
+    setCreationError(null);
+    setValidationErrors([]);
+    setPoDetailsError(null);
+    setSelectedVendorFilterId("");
+    setSelectedPurchaseOrder(null);
+    skipNextSearchRef.current = false;
+    setSearch("");
+    setOcrResultData(null);
+    setOcrStep("IDLE");
+    setOcrJobProgress(0);
+    setOcrNotice("");
+    setInvoiceDraftItems([]);
+    setInvoiceDraftTotals(recalculateInvoiceSummary([]));
+    setFormData(buildDefaultFormData(isOcrRoute));
+    notify.info?.("Invoice form cleared.");
+  };
+
+  const setInvoiceFile = (file, { autoExtract = isOcrRoute } = {}) => {
+    setCreationError(null);
+    setValidationErrors((prev) => prev.filter((e) => e.field !== "invoiceAttachment"));
+    if (!file) {
+      ocrUI("File selected", { selected: false });
+      setFormData((prev) => ({
+        ...prev,
+        invoiceFile: null,
+        ...(isOcrRoute ? { ocrDocumentId: "", ocrDraftId: "", ocrExtractionId: "", ocrProcessingStatus: "" } : {}),
+      }));
+      setManualFileStatus({ state: "idle", message: "", progress: 0 });
+      setOcrNotice("");
+      setOcrResultData(null);
       setOcrStep("IDLE");
       setOcrJobProgress(0);
+      if (isOcrRoute && !selectedPurchaseOrder) {
+        setInvoiceDraftItems([]);
+        setInvoiceDraftTotals(recalculateInvoiceSummary([]));
+      }
       return;
     }
+
     ocrUI("File selected", { fileName: file.name, fileSize: file.size, fileType: file.type || "unknown" });
     if (Number(file.size || 0) <= 0) {
-      setOcrStep("FAILED");
-      setOcrNotice("The selected invoice document is empty. Please upload a valid file.");
+      const msg = "The selected document is empty (0 bytes). Please upload a valid invoice PDF.";
+      if (isOcrRoute) {
+        setOcrStep("FAILED");
+        setOcrNotice(msg);
+      } else {
+        setManualFileStatus({ state: "error", message: msg, progress: 0 });
+        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
+      }
+      notify.error(msg);
       return;
     }
     if (!isSupportedInvoiceFile(file)) {
-      setOcrStep("FAILED");
-      setOcrNotice("Unsupported file format for OCR. Please upload a PDF, PNG, JPG, JPEG, or TIFF file.");
+      const msg = "Unsupported file format. Please upload a PDF, PNG, JPG, JPEG, or TIFF file.";
+      if (isOcrRoute) {
+        setOcrStep("FAILED");
+        setOcrNotice(msg);
+      } else {
+        setManualFileStatus({ state: "error", message: msg, progress: 0 });
+        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
+      }
+      notify.error(msg);
+      return;
+    }
+    if (Number(file.size || 0) > MAX_INVOICE_FILE_SIZE) {
+      const msg = "Invoice file must be 20 MB or smaller.";
+      if (isOcrRoute) {
+        setOcrStep("FAILED");
+        setOcrNotice(msg);
+      } else {
+        setManualFileStatus({ state: "error", message: msg, progress: 0 });
+        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
+      }
+      notify.error(msg);
       return;
     }
 
-    setOcrStep("IDLE");
-    setOcrNotice("Invoice document selected.");
+    setFormData((prev) => ({
+      ...prev,
+      invoiceFile: file,
+      ...(isOcrRoute ? { ocrDocumentId: "", ocrDraftId: "", ocrExtractionId: "", ocrProcessingStatus: "" } : {}),
+    }));
+
+    if (isOcrRoute) {
+      setOcrStep("IDLE");
+      setOcrNotice("Invoice document selected.");
+      if (autoExtract) {
+        void processSelectedInvoiceFile(file);
+      }
+    } else {
+      setManualFileStatus({
+        state: "ready",
+        message: `"${file.name}" attached and ready to upload with your invoice.`,
+        progress: 100,
+      });
+      notify.success(`Attached "${file.name}".`);
+    }
+  };
+
+  const handleDragEnterInvoiceFile = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDraggingFile(true);
+  };
+
+  const handleDragOverInvoiceFile = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+    setIsDraggingFile(true);
+  };
+
+  const handleDragLeaveInvoiceFile = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDropInvoiceFile = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDraggingFile(false);
+    try {
+      const dropped = event.dataTransfer?.files?.[0] || null;
+      if (dropped) {
+        setInvoiceFile(dropped, { autoExtract: isOcrRoute });
+      }
+    } catch (err) {
+      const message = getErrorMessage(err, "Unable to read dropped file.");
+      if (isOcrRoute) {
+        setOcrStep("FAILED");
+        setOcrNotice(message);
+      } else {
+        setManualFileStatus({ state: "error", message, progress: 0 });
+      }
+      notify.error(message);
+    }
   };
 
   const previewInvoiceFile = () => {
-    if (!formData.invoiceFile) return;
-    const url = window.URL.createObjectURL(formData.invoiceFile);
-    window.open(url, "_blank", "noopener,noreferrer");
-    window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+    if (formData.invoiceFile) {
+      const url = window.URL.createObjectURL(formData.invoiceFile);
+      window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+      return;
+    }
+    const persistedUrl = resolveBackendFileUrl(ocrResultData?.ocrDraft?.fileUrl);
+    if (persistedUrl) {
+      window.open(persistedUrl, "_blank", "noopener,noreferrer");
+    }
   };
 
   const downloadInvoiceFile = () => {
@@ -848,6 +1442,10 @@ const InvoiceCreate = () => {
     const terms = extracted.terms || {};
     const purchaseOrder = data.matchedPurchaseOrder || data.purchaseOrder || null;
     const vendor = data.vendorMaster || data.vendor || data.matchedVendor || null;
+    const matchedVendorId = vendor?.id || purchaseOrder?.vendorId || purchaseOrder?.vendor_id || "";
+    if (matchedVendorId) {
+      setSelectedVendorFilterId(matchedVendorId);
+    }
     setFormData((prev) => ({
       ...prev,
       invoiceCreationMethod: "OCR",
@@ -864,9 +1462,9 @@ const InvoiceCreate = () => {
     }));
   };
 
-  const processSelectedInvoiceFile = async () => {
+  const processSelectedInvoiceFile = async (overrideFile = null) => {
     setCreationError(null);
-    const file = formData.invoiceFile;
+    const file = overrideFile || formData.invoiceFile;
     if (!file) {
       setOcrStep("FAILED");
       setOcrNotice("Select an invoice document before processing.");
@@ -895,16 +1493,24 @@ const InvoiceCreate = () => {
       const handleJobStatus = (statusData = {}) => {
         const status = String(statusData.status || statusData.processingStatus || statusData.ocrStatus || "PROCESSING").toUpperCase();
         const progress = Number(statusData.progress);
+        const docIdFromStatus = statusData.ocrDocumentId || statusData.ocrId || statusData.jobId || "";
+        if (docIdFromStatus) {
+          setFormData((prev) => ({
+            ...prev,
+            ocrDocumentId: prev.ocrDocumentId || docIdFromStatus,
+            ocrProcessingStatus: status === "FAILED" ? "FAILED" : ["READY", "PARTIAL", "COMPLETED"].includes(status) ? "COMPLETED" : status === "UPLOADED" ? "UPLOADED" : "PROCESSING",
+          }));
+        }
         if (Number.isFinite(progress)) setOcrJobProgress(Math.max(0, Math.min(100, progress)));
         if (status === "UPLOADED" || status === "NOT_STARTED") {
           setOcrStep("UPLOADING");
-          setOcrNotice("Invoice processing started. Waiting for OCR worker...");
+          setOcrNotice("PDF uploaded and saved. Waiting for OCR extraction...");
         } else if (status === "PROCESSING") {
           setOcrStep("PARSING");
-          setOcrNotice("Processing invoice document in the background...");
+          setOcrNotice("Extracting invoice information from uploaded PDF...");
         } else if (status === "PARTIAL") {
           setOcrStep("PARTIAL_SUCCESS");
-          setOcrNotice("OCR extracted partial data. Review and complete the missing fields.");
+          setOcrNotice("OCR extracted partial data. Review and complete any missing fields.");
         } else if (status === "READY" || status === "COMPLETED") {
           setOcrStep("COMPLETED");
           setOcrNotice("Preparing invoice form...");
@@ -918,25 +1524,48 @@ const InvoiceCreate = () => {
           handleJobStatus(statusData);
         },
       });
-      const jobId = startedJob.jobId || startedJob.ocrId || startedJob.ocrDocumentId;
+      const jobId = startedJob.ocrDocumentId || startedJob.jobId || startedJob.ocrId;
+      if (jobId) {
+        setFormData((prev) => ({
+          ...prev,
+          ocrDocumentId: jobId,
+          ocrProcessingStatus: "UPLOADED",
+        }));
+      }
       ocrUI("OCR job created", {
         jobId,
+        ocrDocumentId: jobId,
         queuePosition: startedJob.queuePosition || null,
         status: startedJob.status || null,
       });
-      notify.success("Invoice processing started.");
+      notify.success("Invoice PDF uploaded. Extracting details...");
       setOcrStep("PARSING");
       setOcrJobProgress((current) => Math.max(current, 10));
-      setOcrNotice(`Invoice processing started. Job ID: ${jobId}`);
+      setOcrNotice("PDF saved. Extracting invoice fields automatically...");
 
       const res = await waitForOcrInvoiceDraft({
         ocrId: jobId,
         onStatus: handleJobStatus,
         signal: ocrPollingAbortRef.current.signal,
       });
-      setOcrResultData(res);
+      const finalOcrDocId = firstValue(res?.ocrDocumentId, res?.ocrDocument?.id, res?.ocrDraft?.ocrDocumentId, jobId);
+      const finalOcrDraftId = firstValue(res?.draftId, res?.id, res?.ocrDraft?.id, "");
+      const normalizedRes = {
+        ...res,
+        ocrDocumentId: finalOcrDocId || null,
+        draftId: finalOcrDraftId || null,
+      };
+      setOcrResultData(normalizedRes);
+      setFormData((prev) => ({
+        ...prev,
+        ocrDocumentId: finalOcrDocId || prev.ocrDocumentId || "",
+        ocrDraftId: finalOcrDraftId || prev.ocrDraftId || "",
+        ocrExtractionId: firstValue(res?.ocrExtractionId, prev.ocrExtractionId, ""),
+        ocrStatus: firstValue(res?.ocrStatus, prev.ocrStatus, "SUCCESS"),
+        ocrProcessingStatus: "COMPLETED",
+      }));
       setOcrJobProgress(100);
-      const { ocrConfidence, extractedData, matchedPurchaseOrder } = res;
+      const { ocrConfidence, extractedData, matchedPurchaseOrder } = normalizedRes;
       fillFormFromOcrData(res);
       initializeInvoiceDraft({ ocrData: res, purchaseOrder: selectedPurchaseOrder, preferOcr: true });
       ocrUI("OCR response received", {
@@ -994,6 +1623,12 @@ const InvoiceCreate = () => {
         notify.info?.(message);
         return;
       }
+      setFormData((prev) => ({
+        ...prev,
+        ocrDocumentId: "",
+        ocrDraftId: "",
+        ocrProcessingStatus: "FAILED",
+      }));
       setOcrStep("FAILED");
       setCreationError({
         title: "Unable to extract invoice data.",
@@ -1026,16 +1661,21 @@ const InvoiceCreate = () => {
       purchaseOrderId: purchaseOrder.id,
       currency: purchaseOrder.currency || prev.currency || "INR",
     }));
+    const preGrns = getEligibleGrns(purchaseOrder);
+    const preGrn = preGrns[0] || purchaseOrder?.grns?.[0] || null;
     setSelectedPurchaseOrder(purchaseOrder);
     initializeInvoiceDraft({
       ocrData: options.ocrData || ocrResultData,
       purchaseOrder,
+      grn: preGrn,
       preferOcr: options.preferOcr ?? isOcrRoute,
     });
     setLoadingPurchaseOrderDetails(true);
     try {
       const detail = await getPurchaseOrderForInvoice(purchaseOrder.id);
       if (requestId !== poSelectionRequestRef.current) return;
+      const detailGrns = getEligibleGrns(detail);
+      const defaultGrn = detailGrns[0] || detail.grns?.[0] || null;
       console.info("[Invoice] PO data loaded", {
         purchaseOrderId: detail.id,
         poNumber: detail.poNumber || null,
@@ -1047,17 +1687,25 @@ const InvoiceCreate = () => {
         amount: detail.amount ?? detail.taxSummary?.grandTotal ?? null,
       });
       const detailVendorLabel = detail.vendorName || (typeof detail.vendor === "string" ? detail.vendor : "") || "Vendor";
+      if (detail.vendorId || detail.vendor_id) {
+        setSelectedVendorFilterId(detail.vendorId || detail.vendor_id);
+      }
       skipNextSearchRef.current = true;
       setSearch(`${detail.poNumber || ""} - ${detailVendorLabel}`.trim());
+      const defaultGrnDate = defaultGrn?.receiptDate || defaultGrn?.grnDate || defaultGrn?.received_date;
       setFormData((prev) => ({
         ...prev,
         purchaseOrderId: detail.id,
+        grnId: defaultGrn?.id || "",
         currency: detail.currency || prev.currency || "INR",
+        paymentTerms: detail.paymentTerms || detail.vendorMaster?.paymentTerms || prev.paymentTerms || "",
+        receiptDate: defaultGrnDate ? new Date(defaultGrnDate).toISOString().split("T")[0] : prev.receiptDate,
       }));
       setSelectedPurchaseOrder(detail);
       initializeInvoiceDraft({
         ocrData: options.ocrData || ocrResultData,
         purchaseOrder: detail,
+        grn: defaultGrn,
         preferOcr: options.preferOcr ?? isOcrRoute,
       });
       setValidationErrors([]);
@@ -1093,7 +1741,17 @@ const InvoiceCreate = () => {
       try {
         const draft = await getOcrInvoiceDraft(draftId);
         if (!active) return;
-        setOcrResultData(draft);
+        const resolvedDocId = firstValue(draft?.ocrDocumentId, draft?.ocrDocument?.id, draft?.ocrDraft?.ocrDocumentId, "");
+        const resolvedDraftId = firstValue(draft?.draftId, draft?.id, draft?.ocrDraft?.id, draftId);
+        setOcrResultData({ ...draft, ocrDocumentId: resolvedDocId || null, draftId: resolvedDraftId || null });
+        setFormData((prev) => ({
+          ...prev,
+          ocrDocumentId: resolvedDocId || prev.ocrDocumentId || "",
+          ocrDraftId: resolvedDraftId || prev.ocrDraftId || "",
+          ocrExtractionId: firstValue(draft?.ocrExtractionId, prev.ocrExtractionId, ""),
+          ocrStatus: firstValue(draft?.ocrStatus, prev.ocrStatus, "SUCCESS"),
+          ocrProcessingStatus: "COMPLETED",
+        }));
         fillFormFromOcrData(draft);
         ocrUI("OCR response received", { draftId, ocrStatus: draft?.ocrStatus || null, draftStatus: draft?.draftStatus || null });
         setFormData((prev) => ({ ...prev, invoiceFile: null }));
@@ -1125,31 +1783,43 @@ const InvoiceCreate = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftId, isOcrRoute]);
 
-  const handleSubmit = async (event) => {
-    event.preventDefault();
+  const handleSubmit = async (event, asDraft = false) => {
+    if (event?.preventDefault) event.preventDefault();
     setCreationError(null);
-    debugInvoiceCreate("[InvoiceCreate] Create Invoice button clicked");
-    if (!validateBeforeSubmit()) {
+    debugInvoiceCreate("[InvoiceCreate] Action clicked", { asDraft, isEditMode });
+    if (!validateBeforeSubmit({ asDraft })) {
       debugInvoiceCreate("[InvoiceCreate] Validation blocked submission");
       return;
     }
 
-    const isOcrSubmit = formData.invoiceCreationMethod === "OCR";
+    const isOcrSubmit = isOcrModeActive;
+    const enrichedTaxSummary = {
+      ...invoiceDraftTotals,
+      grnId: selectedGrn?.id || formData.grnId || undefined,
+      grnNumber: selectedGrn?.grnNumber || undefined,
+      discount: toNumber(invoiceDraftTotals?.discount),
+      otherCharges: toNumber(invoiceDraftTotals?.otherCharges),
+      additionalCharges: toNumber(invoiceDraftTotals?.otherCharges),
+      gstRate: toNumber(invoiceDraftItems[0]?.gstRate ?? invoiceDraftTotals?.gstRate),
+      department: selectedPurchaseOrder?.department || undefined,
+    };
 
-    // Build the complete payload — merge OCR metadata from ocrResultData for OCR workflow
     const submitPayload = {
       ...formData,
+      invoiceSource: isOcrSubmit ? "UPLOADED_PDF" : "MANUAL_ENTRY",
+      grnId: selectedGrn?.id || formData.grnId || undefined,
+      saveAsDraft: Boolean(asDraft),
       lineItems: invoiceDraftItems,
-      taxSummary: invoiceDraftTotals,
-      amount: invoiceDraftTotals?.grandTotal || null,
+      taxSummary: enrichedTaxSummary,
+      amount: invoiceDraftTotals?.grandTotal ?? 0,
       currency: formData.currency || selectedPurchaseOrder?.currency || ocrResultData?.extractedData?.invoice?.currency || ocrResultData?.extractedData?.header?.currency || "INR",
-      ...(isOcrSubmit && ocrResultData ? {
-        ocrDraftId: ocrResultData.id || ocrResultData.draftId || null,
-        ocrDocumentId: ocrResultData.ocrDocument?.id || ocrResultData.ocrDocumentId || null,
-        ocrExtractionId: ocrResultData.ocrExtractionId || null,
-        ocrStatus: ocrResultData.ocrStatus || ocrResultData.ocr?.status || null,
-        ocrConfidence: ocrResultData.ocrConfidence ?? ocrResultData.ocr?.confidence ?? null,
-        ocrExtractedData: ocrResultData.extractedData || ocrResultData.rawExtractedData || null,
+      ...(isOcrSubmit ? {
+        ocrDraftId: resolvedOcrDraftId || null,
+        ocrDocumentId: resolvedOcrDocumentId || null,
+        ocrExtractionId: formData.ocrExtractionId || ocrResultData?.ocrExtractionId || null,
+        ocrStatus: formData.ocrStatus || ocrResultData?.ocrStatus || ocrResultData?.ocr?.status || null,
+        ocrConfidence: ocrResultData?.ocrConfidence ?? ocrResultData?.ocr?.confidence ?? null,
+        ocrExtractedData: ocrResultData?.extractedData || ocrResultData?.rawExtractedData || null,
         invoiceDate: formData.invoiceDate || ocrResultData?.extractedData?.invoice?.invoiceDate || ocrResultData?.extractedData?.header?.invoiceDate || null,
         dueDate: formData.dueDate || ocrResultData?.extractedData?.invoice?.dueDate || ocrResultData?.extractedData?.header?.dueDate || null,
       } : {}),
@@ -1192,53 +1862,58 @@ const InvoiceCreate = () => {
       });
     }
 
-    setSubmitting(true);
+    if (asDraft) {
+      setSavingDraft(true);
+    } else {
+      setSubmitting(true);
+    }
     try {
-      if (isOcrSubmit) {
-        ocrUI("Invoice submission started", { purchaseOrderId: submitPayload.purchaseOrderId, invoiceNumber: submitPayload.invoiceNumber || null });
+      const invoice = isEditMode
+        ? await updateInvoice({ id: editInvoiceId, ...submitPayload })
+        : await createInvoice(submitPayload);
+
+      const savedId = invoice?.id;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(savedId || "").trim());
+
+      if (asDraft) {
+        if (invoice?.fileName) {
+          setExistingAttachmentName(invoice.fileName);
+        }
+        setFormData((prev) => ({
+          ...prev,
+          invoiceFile: null,
+          ocrDocumentId: firstValue(invoice?.ocrDocumentId, resolvedOcrDocumentId, prev.ocrDocumentId, ""),
+          ocrDraftId: firstValue(invoice?.ocrDraftId, resolvedOcrDraftId, prev.ocrDraftId, ""),
+        }));
+        notify.success("Invoice saved as Draft.");
+        if (savedId && isUuid && !isEditMode) {
+          clearSavedModeDraft(activeModeKey);
+          navigate(`/invoices/${savedId}/edit`, { replace: true });
+        }
+        return;
       }
-      debugInvoiceCreate("[InvoiceCreate] Validation passed. API called", { purchaseOrderId: submitPayload.purchaseOrderId });
-      const invoice = await createInvoice(submitPayload);
-      notify.success("Invoice created successfully.");
-      console.info("[Invoice] Invoice created", {
-        invoiceId: invoice?.id || null,
-        invoiceNumber: invoice?.invoiceNumber || invoice?.invoice?.invoiceNumber || null,
-        matchingStatus: invoice?.matching?.overallStatus || invoice?.three_way_match_status || null,
-      });
-      if (isOcrSubmit) {
-        ocrUI("Invoice created", { invoiceId: invoice?.id, invoiceNumber: invoice?.invoiceNumber || invoice?.invoice?.invoiceNumber || null });
-        ocrUI("3-Way Matching response", {
-          status: invoice?.matching?.overallStatus || invoice?.three_way_match_status || null,
-          score: invoice?.matching?.matchingScore || invoice?.three_way_match_percentage || null,
-        });
+
+      if (!isEditMode) {
+        clearSavedModeDraft(activeModeKey);
       }
+      notify.success("Invoice submitted for verification and three-way matching.");
       setCreatedInvoiceSuccessData(invoice);
-
-      const createdId = invoice?.id;
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(createdId || "").trim());
-
-      if (createdId && isUuid) {
-        console.info("[Invoice] Redirecting to matching", {
-          invoiceId: createdId,
-          target: `/invoices/${createdId}`,
-        });
-        navigate(`/invoices/${createdId}`);
+      if (savedId && isUuid) {
+        navigate(`/invoices/${savedId}`);
       } else {
-        notify.error("Invoice created successfully, but we could not open the Invoice Details page.");
+        notify.error("Invoice submitted, but we could not open the Invoice Details page.");
       }
     } catch (error) {
-      if (isOcrSubmit) {
-        ocrUI("Invoice creation failed", { errorMessage: error?.message || String(error) });
-      }
       const reasons = collectApiErrorMessages(error);
       setCreationError({
-        title: "Unable to create invoice.",
+        title: asDraft ? "Unable to save draft invoice." : "Unable to submit invoice.",
         reasons,
       });
       applyServerValidationErrors(error);
-      notify.error(reasons[0] || getErrorMessage(error, "Unable to create invoice."));
+      notify.error(reasons[0] || getErrorMessage(error, "Unable to save invoice."));
     } finally {
       setSubmitting(false);
+      setSavingDraft(false);
     }
   };
 
@@ -1320,19 +1995,67 @@ const InvoiceCreate = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <Link to="/invoices" className="rounded-lg p-2 transition hover:bg-slate-100 dark:hover:bg-slate-900">
-          <ArrowLeft size={20} className="text-slate-600 dark:text-slate-400" />
-        </Link>
-        <div>
-          <h1 className="text-2xl font-bold text-slate-950">Create Invoice</h1>
-          <p className="mt-1 text-sm text-slate-500">Invoices are generated from available purchase orders.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Link
+            to={isEditMode ? "/invoices" : "/invoices/new"}
+            className="rounded-lg p-2 transition hover:bg-slate-100 dark:hover:bg-slate-900"
+            title={isEditMode ? "Back to Invoices" : "Back to Creation Options"}
+          >
+            <ArrowLeft size={20} className="text-slate-600 dark:text-slate-400" />
+          </Link>
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl font-bold text-slate-950 dark:text-slate-100">
+                {isEditMode
+                  ? "Edit Draft Invoice"
+                  : isOcrRoute
+                    ? "Create Invoice — Upload Invoice PDF"
+                    : "Create Invoice — Manual Entry"}
+              </h1>
+              <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${isOcrRoute ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>
+                {isOcrRoute ? <ScanLine size={12} /> : <FileText size={12} />}
+                {isOcrRoute ? "Upload Invoice PDF" : "Manual Entry"}
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {isEditMode && editingInvoiceStatus
+                ? `Editing invoice (${editingInvoiceStatus}) — update details, save draft, or submit for verification.`
+                : isOcrRoute
+                  ? "Upload a vendor invoice PDF to automatically extract fields, link Vendor/PO/GRN, and verify before submission."
+                  : "Select Vendor, approved Purchase Order, linked GRN, and review all invoice line items and GST manually."}
+            </p>
+          </div>
         </div>
+
+        {!isEditMode && (
+          <div className="flex items-center gap-2">
+            <Link
+              to="/invoices/new"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
+            >
+              <ArrowLeft size={14} />
+              Back to Creation Options
+            </Link>
+            <button
+              type="button"
+              onClick={resetCurrentDraft}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-800"
+              title="Clear unsaved fields and start fresh"
+            >
+              <RotateCcw size={13} />
+              Reset
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-4 text-xs font-semibold text-slate-600 md:grid-cols-4">
-        {["Select PO", "Manual Entry", "Review", "Save"].map((step, index) => (
-          <div key={step} className={`rounded-lg px-3 py-2 ${index <= 1 || selectedPurchaseOrder ? "bg-blue-50 text-blue-700" : "bg-slate-50"}`}>
+      <div className="grid gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs font-semibold text-slate-600 dark:text-slate-300 md:grid-cols-4">
+        {(isOcrRoute
+          ? ["Upload Invoice PDF", "Auto-Extract", "Verify & Edit", "Submit"]
+          : ["Vendor, PO & GRN", "Invoice Details", "Items & GST", "Submit"]
+        ).map((step, index) => (
+          <div key={step} className={`rounded-lg px-3 py-2 ${index === 0 || selectedPurchaseOrder || ocrResultData ? "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300" : "bg-slate-50 dark:bg-slate-800/60"}`}>
             Step {index + 1}: {step}
           </div>
         ))}
@@ -1377,45 +2100,86 @@ const InvoiceCreate = () => {
 
       <form onSubmit={handleSubmit} noValidate className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-6">
-          {/* Invoice Creation Method header temporarily hidden for manual-only flow */}
-
           {isOcrRoute ? (
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 border-b border-slate-100 pb-4">
-              <h2 className="text-base font-bold text-slate-950">Upload Invoice Document</h2>
+            <div className="mb-5 flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-950 dark:text-slate-100">Upload Invoice PDF</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Drag and drop your vendor invoice PDF or browse files. Details will be extracted automatically and remain fully editable below.
+                </p>
+              </div>
+              {ocrResultData?.ocrConfidence !== undefined && (
+                <span className="rounded-full bg-blue-600 px-3 py-1 text-xs font-bold text-white">
+                  {ocrResultData.ocrConfidence}% OCR Confidence
+                </span>
+              )}
             </div>
             <div className="space-y-4">
-              <label ref={invoiceAttachmentRef} tabIndex={-1} className={`flex cursor-pointer items-center gap-3 rounded-xl border border-dashed bg-slate-50 p-4 transition hover:border-blue-300 hover:bg-blue-50 ${errorsByField.invoiceAttachment ? "border-red-400" : "border-slate-300"}`}>
-                <Upload size={20} className="text-blue-600" />
-                <span className="text-sm font-medium text-slate-700">{formData.invoiceFile?.name || "Choose File"}</span>
+              <div
+                ref={invoiceAttachmentRef}
+                role="button"
+                tabIndex={0}
+                onClick={() => ocrFileInputRef.current?.click()}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ocrFileInputRef.current?.click(); } }}
+                onDragEnter={handleDragEnterInvoiceFile}
+                onDragOver={handleDragOverInvoiceFile}
+                onDragLeave={handleDragLeaveInvoiceFile}
+                onDrop={handleDropInvoiceFile}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition ${isDraggingFile ? "border-blue-500 bg-blue-50/90 dark:bg-blue-950/40" : errorsByField.invoiceAttachment ? "border-red-400 bg-red-50/40" : "border-slate-300 bg-slate-50/80 hover:border-blue-400 hover:bg-blue-50/60 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-blue-500"}`}
+              >
+                <FileUp size={26} className="text-blue-600 dark:text-blue-400" />
+                <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  {formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName || "Drag and drop invoice PDF here, or click to Browse Files"}
+                </div>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Supported formats: PDF, PNG, JPG, JPEG, TIFF (max 20 MB) • Original PDF is preserved on submission
+                </span>
                 <input
+                  ref={ocrFileInputRef}
                   type="file"
                   accept="application/pdf,image/png,image/jpeg,image/tiff"
                   className="sr-only"
-                  onChange={(event) => setInvoiceFile(event.target.files?.[0] || null)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(event) => {
+                    const picked = event.target.files?.[0] || null;
+                    event.target.value = "";
+                    setInvoiceFile(picked, { autoExtract: true });
+                  }}
                 />
-              </label>
-              <p className="text-xs font-medium text-slate-500">Supported: PDF / PNG / JPG / JPEG / TIFF.</p>
+              </div>
               <ErrorText message={errorsByField.invoiceAttachment} />
 
-              {formData.invoiceFile ? (
-                <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm md:grid-cols-3">
-                  <Field label="File Name" value={formData.invoiceFile.name} />
-                  <Field label="File Type" value={formData.invoiceFile.type || "Unknown"} />
-                  <Field label="File Size" value={formatFileSize(formData.invoiceFile.size)} />
+              {(formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName) ? (
+                <div className="grid gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-4 text-sm md:grid-cols-3">
+                  <Field label="Uploaded Document" value={formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName} />
+                  <Field label="File Type" value={formData.invoiceFile?.type || ocrResultData?.ocrDraft?.mimeType || "application/pdf"} />
+                  <Field label="File Size" value={formatFileSize(formData.invoiceFile?.size || ocrResultData?.ocrDraft?.fileSize || 0)} />
                 </div>
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={processSelectedInvoiceFile}
-                  disabled={!formData.invoiceFile || ocrProcessing}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Upload size={14} />
-                  {ocrProcessing ? "Extracting..." : "Extract invoice details"}
-                </button>
+                {formData.invoiceFile && (
+                  <button
+                    type="button"
+                    onClick={() => processSelectedInvoiceFile(formData.invoiceFile)}
+                    disabled={ocrProcessing}
+                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <ScanLine size={14} />
+                    {ocrProcessing ? "Extracting Invoice Details..." : "Extract / Re-extract Details"}
+                  </button>
+                )}
+                {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
+                  <button type="button" onClick={previewInvoiceFile} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50">
+                    <Eye size={14} /> Preview Original PDF
+                  </button>
+                )}
+                {formData.invoiceFile && (
+                  <button type="button" onClick={downloadInvoiceFile} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50">
+                    <Download size={14} /> Download
+                  </button>
+                )}
                 {formData.invoiceFile ? (
                   <button type="button" onClick={() => setInvoiceFile(null)} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
                     <Trash2 size={14} /> Remove File
@@ -1426,30 +2190,57 @@ const InvoiceCreate = () => {
               {ocrProcessing ? (
                 <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-700">
                   <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
-                  <span className="flex-1">Analyzing document via OCR engine...</span>
+                  <span className="flex-1">Extracting text &amp; matching Vendor, Purchase Order and GRN...</span>
                   <span>{ocrJobProgress}%</span>
                 </div>
               ) : null}
 
               {ocrNotice ? (
-                <p className={`rounded-lg border px-3 py-2 text-xs font-semibold ${ocrResultData?.ocrStatus === "SUCCESS" || ocrStep === "COMPLETED" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+                <p className={`rounded-lg border px-3 py-2 text-xs font-semibold ${ocrResultData?.ocrStatus === "SUCCESS" || ocrStep === "COMPLETED" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : ocrStep === "FAILED" ? "border-red-200 bg-red-50 text-red-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
                   {ocrNotice}
                 </p>
               ) : null}
 
+              {(ocrProcessing || ocrStep !== "IDLE") && (
+                <OcrProgressStepper
+                  ocrStep={ocrStep}
+                  onRetry={formData.invoiceFile ? () => processSelectedInvoiceFile(formData.invoiceFile) : null}
+                  onContinueManual={() => navigate("/invoices/create")}
+                />
+              )}
             </div>
           </section>
           ) : null}
 
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 border-b border-slate-100 pb-4">
-              <h2 className="text-base font-bold text-slate-950">Purchase Order Selection</h2>
-              <p className="mt-1 text-sm text-slate-500">Select an existing purchase order. Vendor, item, tax, and total values are read-only.</p>
+            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <h2 className="text-base font-bold text-slate-950 dark:text-slate-100">Vendor &amp; Purchase Order Selection</h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Select an approved Vendor or search directly for an approved Purchase Order to link Vendor and Receipt Document (GRN) details.
+              </p>
             </div>
 
             <div className="grid gap-5 lg:grid-cols-2">
+              <div className="lg:col-span-2">
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  Vendor <span className="font-normal text-slate-400">(Select Vendor to filter approved POs, or auto-populated from PO)</span>
+                </label>
+                <select
+                  value={selectedVendorFilterId}
+                  onChange={(event) => handleVendorFilterChange(event.target.value)}
+                  disabled={loadingVendors}
+                  className={input}
+                >
+                  <option value="">All Approved Vendors</option>
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.vendorName || v.name} {v.vendorCode ? `(${v.vendorCode})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="relative lg:col-span-2" ref={dropdownRef}>
-                <RequiredLabel helper="Invoice must be created from an existing Purchase Order.">Purchase Order</RequiredLabel>
+                <RequiredLabel helper="Invoice must be linked to an approved Purchase Order.">Purchase Order</RequiredLabel>
                 <div className="relative">
                   <input
                     ref={purchaseOrderRef}
@@ -1518,12 +2309,24 @@ const InvoiceCreate = () => {
                 <input value={selectedPurchaseOrder?.poNumber || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Purchase Order Date</label>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Name</label>
+                <input value={displayVendor.vendorName || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor ID / Code</label>
+                <input value={displayVendor.vendorCode || selectedPurchaseOrder?.vendorId || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Department</label>
+                <input value={selectedPurchaseOrder?.department || "Not Specified"} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Date</label>
                 <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.orderDate || selectedPurchaseOrder.createdAt) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Expected Delivery Date</label>
-                <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.expectedDeliveryDate || selectedPurchaseOrder.expectedDelivery) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Total Amount</label>
+                <input value={selectedPurchaseOrder ? currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
               </div>
             </div>
 
@@ -1600,6 +2403,69 @@ const InvoiceCreate = () => {
             </div>
           </section>
 
+          {/* ── Receipt / GRN Details Section ────────────────────────────────── */}
+          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
+            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Receipt / GRN Details</h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Select an approved Receipt Document (GRN) linked to this Purchase Order. Quantities are mapped automatically.
+                </p>
+              </div>
+              {selectedGrn && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 size={13} /> {selectedGrn.grnNumber} ({selectedGrn.grnStatus || selectedGrn.status || "APPROVED"})
+                </span>
+              )}
+            </div>
+
+            {!selectedPurchaseOrder ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4 text-sm text-slate-500">
+                Select an approved Purchase Order above to load its linked Receipt Documents (GRN).
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Linked Receipt Document / GRN
+                  </label>
+                  <select
+                    name="grnId"
+                    value={selectedGrn?.id || formData.grnId || ""}
+                    onChange={(event) => handleGrnChange(event.target.value)}
+                    disabled={!eligibleGrns.length}
+                    className={input}
+                  >
+                    {!eligibleGrns.length ? (
+                      <option value="">No approved Receipt Documents found for this PO</option>
+                    ) : (
+                      eligibleGrns.map((grn) => (
+                        <option key={grn.id} value={grn.id}>
+                          {grn.grnNumber} — Accepted: {grn.totalAcceptedQuantity ?? 0} / Ordered: {grn.totalOrderedQuantity ?? 0} ({grn.grnStatus || grn.status})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {selectedGrn ? (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <Field label="GRN Number" value={selectedGrn.grnNumber} />
+                    <Field label="Receipt Date" value={formatDate(selectedGrn.receiptDate || selectedGrn.grnDate)} />
+                    <Field label="Ordered Quantity" value={String(selectedGrn.totalOrderedQuantity ?? 0)} />
+                    <Field label="Received Quantity" value={String(selectedGrn.totalReceivedQuantity ?? 0)} />
+                    <Field label="Accepted Quantity" value={String(selectedGrn.totalAcceptedQuantity ?? 0)} />
+                    <Field label="Rejected Quantity" value={String(selectedGrn.totalRejectedQuantity ?? 0)} />
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+                    No approved GRN is attached to this PO yet. You may still save a Draft, or approve the Receipt Document first so Three-Way Matching passes cleanly.
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
             <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
               <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Invoice Information</h2>
@@ -1648,19 +2514,52 @@ const InvoiceCreate = () => {
                 <DateInput ref={dueDateRef} name="dueDate" value={formData.dueDate} onChange={(nextValue) => setFormData((prev) => ({ ...prev, dueDate: nextValue }))} invalid={!!errorsByField.dueDate} ariaLabel="Invoice due date" />
                 <ErrorText message={errorsByField.dueDate} />
               </div>
+              {!isOcrRoute ? (
               <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Invoice Attachment <span className="font-medium text-slate-400">(Optional)</span></label>
-                <label ref={invoiceAttachmentRef} tabIndex={-1} className={`flex cursor-pointer items-center gap-3 rounded-xl border border-dashed bg-slate-50 p-4 transition hover:border-blue-300 hover:bg-blue-50 ${errorsByField.invoiceAttachment ? "border-red-400" : "border-slate-300"}`}>
-                  <Upload size={20} className="text-blue-600" />
-                  <span className="text-sm font-medium text-slate-700">{formData.invoiceFile?.name || "Upload PDF, PNG, JPG, or JPEG invoice file"}</span>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Supporting Document <span className="font-medium text-slate-400">(Optional Invoice PDF)</span></label>
+                <div
+                  ref={invoiceAttachmentRef}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => manualFileInputRef.current?.click()}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); manualFileInputRef.current?.click(); } }}
+                  onDragEnter={handleDragEnterInvoiceFile}
+                  onDragOver={handleDragOverInvoiceFile}
+                  onDragLeave={handleDragLeaveInvoiceFile}
+                  onDrop={handleDropInvoiceFile}
+                  data-testid="manual-pdf-dropzone"
+                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-dashed p-4 transition ${isDraggingFile ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : errorsByField.invoiceAttachment || manualFileStatus.state === "error" ? "border-red-400 bg-red-50/40" : "border-slate-300 bg-slate-50 hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-950/50"}`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Upload size={20} className="shrink-0 text-blue-600" />
+                    <span className="truncate text-sm font-medium text-slate-700 dark:text-slate-200">
+                      {formData.invoiceFile?.name || "Drag & drop or click to upload supporting PDF, PNG, JPG, or JPEG invoice file"}
+                    </span>
+                  </div>
+                  <span className="shrink-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Browse File
+                  </span>
                   <input
+                    ref={manualFileInputRef}
                     type="file"
-                    accept="application/pdf,image/png,image/jpeg"
+                    accept="application/pdf,image/png,image/jpeg,image/tiff"
                     className="sr-only"
-                    onChange={(event) => setInvoiceFile(event.target.files?.[0] || null)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(event) => {
+                      const picked = event.target.files?.[0] || null;
+                      event.target.value = "";
+                      setInvoiceFile(picked, { autoExtract: false });
+                    }}
                   />
-                </label>
+                </div>
                 <ErrorText message={errorsByField.invoiceAttachment} />
+                {manualFileStatus.state === "ready" && formData.invoiceFile ? (
+                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800">
+                    <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+                    <span className="flex-1">{manualFileStatus.message}</span>
+                    <span>{manualFileStatus.progress}%</span>
+                  </div>
+                ) : null}
                 {formData.invoiceFile ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium text-slate-500">{formatFileSize(formData.invoiceFile.size)}</span>
@@ -1670,29 +2569,33 @@ const InvoiceCreate = () => {
                     <button type="button" onClick={downloadInvoiceFile} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                       <Download size={14} /> Download
                     </button>
-                    <button type="button" onClick={() => setInvoiceFile(null)} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
-                      <Trash2 size={14} /> Delete
+                    <button type="button" onClick={() => setInvoiceFile(null, { autoExtract: false })} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
+                      <Trash2 size={14} /> Remove
                     </button>
                   </div>
                 ) : null}
-                {ocrProcessing ? (
-                  <div className="mt-3 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-700">
-                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
-                    <span className="flex-1">Analyzing document via OCR engine...</span>
-                    <span>{ocrJobProgress}%</span>
-                  </div>
-                ) : null}
+              </div>
+              ) : (formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName) ? (
+              <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs text-emerald-900">
+                <span>
+                  Original Uploaded Invoice PDF preserved: <strong>{formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName}</strong>
+                </span>
+                {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
+                  <button
+                    type="button"
+                    onClick={previewInvoiceFile}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Eye size={13} /> Preview Original PDF
+                  </button>
+                )}
+              </div>
+              ) : null}
 
-                {ocrNotice ? (
-                  <p className={`mt-3 rounded-lg border px-3 py-2 text-xs font-semibold ${ocrResultData?.ocrStatus === "SUCCESS" || ocrStep === "COMPLETED" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
-                    {ocrNotice}
-                  </p>
-                ) : null}
-
-                <OcrProgressStepper ocrStep={ocrStep} ocrResultData={ocrResultData} />
+              <div className="md:col-span-2">
 
 
-                {ocrResultData?.extractedData ? (
+                {isOcrRoute && ocrResultData?.extractedData ? (
                   <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/50 p-4 text-xs space-y-4">
                     <div className="flex items-center justify-between border-b border-blue-200 pb-2">
                       <span className="font-bold uppercase tracking-wider text-blue-900">OCR Extracted Information (Raw Document Text)</span>
@@ -1725,7 +2628,7 @@ const InvoiceCreate = () => {
                 ) : null}
 
                 {/* DB Match Found vs Not Found State */}
-                {ocrResultData?.extractedData && selectedPurchaseOrder ? (
+                {isOcrRoute && ocrResultData?.extractedData && selectedPurchaseOrder ? (
                   <div className="mt-4 rounded-xl border border-purple-200 bg-purple-50/60 p-4 text-xs space-y-3">
                     <div className="flex items-center justify-between border-b border-purple-200 pb-2">
                       <span className="font-bold uppercase tracking-wider text-purple-900">
@@ -1745,7 +2648,7 @@ const InvoiceCreate = () => {
                       <div><span className="text-slate-500">PO Status:</span> <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800 text-[10px] uppercase">{selectedPurchaseOrder.status || "APPROVED"}</span></div>
                     </div>
                   </div>
-                ) : ocrResultData?.extractedData && !selectedPurchaseOrder && !loadingPurchaseOrderDetails ? (
+                ) : isOcrRoute && ocrResultData?.extractedData && !selectedPurchaseOrder && !loadingPurchaseOrderDetails ? (
                   <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs space-y-3 shadow-sm">
                     <div className="flex items-center gap-2 text-amber-900 font-bold border-b border-amber-200 pb-2">
                       <span className="rounded-full bg-amber-500 text-white h-5 w-5 flex items-center justify-center font-extrabold text-xs">!</span>
@@ -1795,6 +2698,42 @@ const InvoiceCreate = () => {
 
 
               </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Payment Terms</label>
+                <input
+                  type="text"
+                  name="paymentTerms"
+                  placeholder="e.g. Net 30, Immediate"
+                  value={formData.paymentTerms}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, paymentTerms: event.target.value }))}
+                  className={input}
+                />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Invoice Description</label>
+                <input
+                  type="text"
+                  name="description"
+                  placeholder="Short summary of billed goods/services"
+                  value={formData.description}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))}
+                  className={input}
+                />
+              </div>
+              {existingAttachmentName && !formData.invoiceFile && isEditMode ? (
+                <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs text-blue-900">
+                  <span>
+                    Existing uploaded attachment: <strong>{existingAttachmentName}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => downloadUploadedAttachment(editInvoiceId, existingAttachmentName, true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white border border-blue-300 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Eye size={13} /> View Uploaded PDF
+                  </button>
+                </div>
+              ) : null}
               <div className="md:col-span-2">
                 <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Remarks</label>
                 <textarea ref={remarksRef} value={formData.remarks} onChange={(event) => setFormData((prev) => ({ ...prev, remarks: event.target.value }))} rows={4} className={`${input} h-auto py-3 ${errorsByField.remarks ? "border-red-400 focus:border-red-500 focus:ring-red-100 dark:border-red-800" : ""}`} />
@@ -1807,14 +2746,44 @@ const InvoiceCreate = () => {
             <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
               <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Invoice Items</h2>
             </div>
+            {mismatchWarnings.length > 0 && (
+              <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 space-y-1.5">
+                <p className="font-bold flex items-center gap-1.5 text-sm">
+                  <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                  Quantity / Amount Variance Notice
+                </p>
+                <ul className="list-disc pl-5 space-y-1">
+                  {mismatchWarnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="space-y-4">
               {invoiceDraftItems.map((item, index) => (
                 <article key={`${item.poItemId || item.lineNumber || index}-${index}`} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
                   <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wide text-blue-600">Item {index + 1}</p>
-                      <h3 className="mt-1 text-base font-bold text-slate-950">{item.itemName || "-"}</h3>
+                      <h3 className="mt-1 text-base font-bold text-slate-950 dark:text-slate-100">{item.itemName || "-"}</h3>
                       <p className="mt-1 text-sm text-slate-500">{item.description || "-"}</p>
+                      <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-semibold">
+                        {item.poQuantity > 0 && (
+                          <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
+                            PO Qty: {item.poQuantity}
+                          </span>
+                        )}
+                        {selectedGrn && (
+                          <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                            Accepted GRN Qty: {item.acceptedQuantity ?? 0}
+                          </span>
+                        )}
+                        {toNumber(item.rejectedQuantity) > 0 && (
+                          <span className="rounded-md bg-red-50 dark:bg-red-950/40 px-2 py-0.5 text-red-700 dark:text-red-300">
+                            Rejected GRN Qty: {item.rejectedQuantity}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="text-lg font-bold text-blue-700 dark:text-blue-400">{currency(item.lineTotal)}</p>
                   </div>
@@ -1866,21 +2835,65 @@ const InvoiceCreate = () => {
               <div className="flex justify-between"><span className="text-slate-500">SGST</span><strong>{currency(taxSummary.sgstTotal)}</strong></div>
               <div className="flex justify-between"><span className="text-slate-500">IGST</span><strong>{currency(taxSummary.igstTotal)}</strong></div>
               <div className="flex justify-between"><span className="text-slate-500">Total GST</span><strong>{currency(taxSummary.totalGst)}</strong></div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-slate-500">Discount</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  name="discount"
+                  value={taxSummary.discount ?? 0}
+                  onChange={(event) => handleSummaryChargeChange("discount", event.target.value)}
+                  className="h-9 w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-slate-500">Additional Charges</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  name="otherCharges"
+                  value={taxSummary.otherCharges ?? 0}
+                  onChange={(event) => handleSummaryChargeChange("otherCharges", event.target.value)}
+                  className="h-9 w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold"
+                />
+              </div>
               <div className="flex justify-between"><span className="text-slate-500">Round Off</span><strong>{currency(taxSummary.roundOff)}</strong></div>
               <div className="border-t border-slate-200 pt-4">
                 <div className="flex justify-between text-lg">
-                  <span className="font-bold text-slate-950">Grand Total</span>
-                  <strong className="text-blue-700">{currency(invoiceDraftItems.length ? taxSummary.grandTotal : (selectedPurchaseOrder?.amount ?? 0))}</strong>
+                  <span className="font-bold text-slate-950 dark:text-slate-100">Grand Total</span>
+                  <strong className="text-blue-700 dark:text-blue-400">{currency(invoiceDraftItems.length ? taxSummary.grandTotal : (selectedPurchaseOrder?.amount ?? 0))}</strong>
                 </div>
               </div>
             </div>
             <ErrorText message={errorsByField.gst} />
             <div className="mt-6 grid gap-3">
-              <button type="submit" disabled={submitting || ocrProcessing || loadingPurchaseOrderDetails} className="rounded-lg bg-blue-600 py-3 text-center font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60">
-                {ocrProcessing ? "Processing Invoice..." : submitting ? "Creating..." : "Create Invoice"}
+              {isOcrModeActive && !hasSavedOcrReference && !ocrProcessing && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                  Upload and extract an invoice PDF above to enable submission.
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={submitting || savingDraft || ocrProcessing || loadingPurchaseOrderDetails || loadingEditInvoice || (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 py-3 text-center font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Send size={15} />
+                {ocrProcessing ? "Processing Invoice..." : submitting ? "Submitting..." : "Submit Invoice"}
               </button>
 
-              <button type="button" onClick={() => navigate("/invoices")} className="rounded-lg border border-slate-300 dark:border-slate-800 py-3 text-center font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-900">
+              <button
+                type="button"
+                onClick={(event) => handleSubmit(event, true)}
+                disabled={submitting || savingDraft || ocrProcessing || loadingPurchaseOrderDetails || loadingEditInvoice || (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 py-2.5 text-center font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Save size={15} />
+                {savingDraft ? "Saving Draft..." : "Save Draft"}
+              </button>
+
+              <button type="button" onClick={() => navigate("/invoices")} className="rounded-lg border border-slate-300 dark:border-slate-800 py-2.5 text-center font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-900">
                 Cancel
               </button>
             </div>

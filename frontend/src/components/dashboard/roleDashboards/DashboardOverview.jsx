@@ -188,7 +188,7 @@ const CleanPieChart = ({ data, colors = STATUS_PALETTE }) => {
   );
 };
 
-const DashboardOverview = () => {
+const DashboardOverview = ({ showSystemUsers = true, showTrendCharts = true }) => {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -227,8 +227,19 @@ const DashboardOverview = () => {
   const users = summary.users ?? {};
   const vendors = summary.vendors ?? {};
   const invoices = summary.invoices ?? {};
+  const expenditure = summary.expenditure ?? {};
   const revenue = summary.revenue ?? {};
-  const revenueTrend = normalizeSeries(data?.trends?.revenue);
+  const totalExpenditure = safeNumber(expenditure.total ?? revenue.recognized, 0);
+  const hasExpenditureComparison =
+    Boolean(expenditure.hasComparison) &&
+    expenditure.percentChange !== null &&
+    expenditure.percentChange !== undefined;
+  const expenditureChangeLabel = hasExpenditureComparison
+    ? `${expenditure.percentChange >= 0 ? "+" : ""}${expenditure.percentChange}% vs prev period`
+    : null;
+  const expenditureTrend = normalizeSeries(
+    data?.trends?.expenditure ?? data?.trends?.revenue,
+  );
   const purchaseOrderTrend = normalizeSeries(data?.trends?.purchaseOrders);
   const invoiceStatus = Array.isArray(data?.charts?.invoiceStatusDistribution)
     ? data.charts.invoiceStatusDistribution.filter((item) => safeNumber(item.value) > 0)
@@ -248,8 +259,8 @@ const DashboardOverview = () => {
     return (
       <div className="grid gap-6">
         <div className="h-32 animate-pulse rounded-[24px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
-        <div className="grid gap-5 sm:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, index) => (
+        <div className={`grid gap-5 ${showSystemUsers ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+          {Array.from({ length: showSystemUsers ? 3 : 2 }).map((_, index) => (
             <div key={index} className="h-44 animate-pulse rounded-[24px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
           ))}
         </div>
@@ -298,24 +309,32 @@ const DashboardOverview = () => {
       ) : null}
 
       {/* Top Row Hero Cards (100% Real DB Data) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 lg:gap-6">
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          showSystemUsers ? "lg:grid-cols-3" : "lg:grid-cols-2"
+        } gap-4 sm:gap-5 lg:gap-6`}
+      >
         <StatCard
           variant="hero"
-          title="Recognized Revenue"
-          value={formatCurrency(revenue.recognized)}
-          change="Verified DB"
-          subtitle="Total verified cleared revenue across active PO settlements"
+          title="Total Expenditure"
+          value={formatCurrency(totalExpenditure)}
+          change={expenditureChangeLabel}
+          isPositive={safeNumber(expenditure.percentChange, 0) <= 0}
+          subtitle="Total approved and processed procurement expenditure across purchase orders and vendor payments."
+          infoTooltip="Calculated from successfully processed vendor payments (excludes draft, pending, rejected, on hold, cancelled, and failed transactions; partial payments count only the paid amount)."
         />
 
-        <StatCard
-          variant="progress"
-          title="System Users"
-          value={formatCompact(users.total)}
-          change={`${users.active || users.total || 0} Active`}
-          progressPercent={users.total > 0 ? Math.round(((users.active || users.total || 0) / users.total) * 100) : 100}
-          progressLabel="Active users"
-          progressSubtext="Verified profiles"
-        />
+        {showSystemUsers ? (
+          <StatCard
+            variant="progress"
+            title="System Users"
+            value={formatCompact(users.total)}
+            change={`${users.active || users.total || 0} Active`}
+            progressPercent={users.total > 0 ? Math.round(((users.active || users.total || 0) / users.total) * 100) : 100}
+            progressLabel="Active users"
+            progressSubtext="Verified profiles"
+          />
+        ) : null}
 
         <StatCard
           variant="gauge"
@@ -326,7 +345,7 @@ const DashboardOverview = () => {
       </div>
 
       {/* Pie Chart Distribution Row with Clean Status Legend Grid */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 lg:gap-6">
         <ChartShell title="Invoice Status Distribution" subtitle="Breakdown of invoices by current status." hasData={invoiceStatus.length > 0}>
           <CleanPieChart data={invoiceStatus} />
         </ChartShell>
@@ -337,41 +356,43 @@ const DashboardOverview = () => {
       </div>
 
       {/* Additional Charts Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6">
-        <ChartShell title="Recognized Revenue Trend" subtitle="Cleared payment values by period." hasData={revenueTrend.length > 0}>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={revenueTrend}>
-                <defs>
-                  <linearGradient id="revenueTrendGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#0090B8" stopOpacity={0.4} />
-                    <stop offset="100%" stopColor="#0090B8" stopOpacity={0.0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748B" }} dy={8} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748B" }} dx={-8} />
-                <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={{ backgroundColor: "#1E3A5F", borderColor: "#162E4C", borderRadius: "14px", color: "#FFF" }} />
-                <Area type="monotone" dataKey="value" stroke="#0090B8" strokeWidth={3} fill="url(#revenueTrendGrad)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </ChartShell>
+      {showTrendCharts ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 lg:gap-6">
+          <ChartShell title="Total Expenditure Trend" subtitle="Processed vendor payment expenditure by period." hasData={expenditureTrend.length > 0}>
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={expenditureTrend}>
+                  <defs>
+                    <linearGradient id="revenueTrendGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#0090B8" stopOpacity={0.4} />
+                      <stop offset="100%" stopColor="#0090B8" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748B" }} dy={8} />
+                  <YAxis tick={{ fontSize: 11, fill: "#64748B" }} dx={-8} />
+                  <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={{ backgroundColor: "#1E3A5F", borderColor: "#162E4C", borderRadius: "14px", color: "#FFF" }} />
+                  <Area type="monotone" dataKey="value" stroke="#0090B8" strokeWidth={3} fill="url(#revenueTrendGrad)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </ChartShell>
 
-        <ChartShell title="Purchase Order Value" subtitle="PO totals grouped by selected period." hasData={purchaseOrderTrend.length > 0}>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={purchaseOrderTrend}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748B" }} dy={8} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748B" }} dx={-8} />
-                <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={{ backgroundColor: "#1E3A5F", borderColor: "#162E4C", borderRadius: "14px", color: "#FFF" }} />
-                <Bar dataKey="value" fill="#1E3A5F" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </ChartShell>
-      </div>
+          <ChartShell title="Purchase Order Value" subtitle="PO totals grouped by selected period." hasData={purchaseOrderTrend.length > 0}>
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={purchaseOrderTrend}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748B" }} dy={8} />
+                  <YAxis tick={{ fontSize: 11, fill: "#64748B" }} dx={-8} />
+                  <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={{ backgroundColor: "#1E3A5F", borderColor: "#162E4C", borderRadius: "14px", color: "#FFF" }} />
+                  <Bar dataKey="value" fill="#1E3A5F" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </ChartShell>
+        </div>
+      ) : null}
     </div>
   );
 };

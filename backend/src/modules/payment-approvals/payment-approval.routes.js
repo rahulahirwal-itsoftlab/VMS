@@ -38,6 +38,7 @@ router.get('/', authorize(VIEW_ACCESS), paymentApprovalController.getMyApprovals
 router.get('/:id', authorize(VIEW_ACCESS), paymentApprovalController.getApprovalById);
 router.post('/:id/approve', authorize(ACTION_ACCESS), paymentApprovalController.approvePaymentApproval);
 router.post('/:id/reject', authorize(ACTION_ACCESS), paymentApprovalController.rejectPaymentApproval);
+router.post('/:id/hold', authorize(ACTION_ACCESS), paymentApprovalController.holdPaymentApproval);
 router.get('/:id/history', authorize(VIEW_ACCESS), paymentApprovalController.getApprovalHistory);
 
 export default router;

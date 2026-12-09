@@ -134,7 +134,7 @@ export const errorHandler = (err, req, res, _next) => {
   // Set explicit VALIDATION_ERROR code if thrown from validation middleware
   if (err.code === 'VALIDATION_ERROR') {
     errorCode = 'VALIDATION_ERROR';
-    message = 'Validation failed';
+    message = err.message || 'Validation failed';
   }
 
   // Sanitized log error representation to ensure zero secrets leak to logs/stdout

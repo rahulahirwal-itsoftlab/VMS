@@ -170,10 +170,10 @@ test('matched invoices use dynamic amount-based approval routing and notify the 
   const service = readFileSync(new URL('../src/modules/three-way-matching/matching.service.js', import.meta.url), 'utf8');
   const notifications = readFileSync(new URL('../src/modules/notifications/notification.service.js', import.meta.url), 'utf8');
 
-  assert.match(service, /getRequiredInvoiceApprovalRole/);
-  assert.match(service, /getNextApprovalStatus\(invoiceAmount, INVOICE_STATUS\.PENDING_THREE_WAY_MATCH\)/);
+  assert.match(service, /getRequiredPaymentApprovalRole/);
+  assert.match(service, /createPaymentApprovalForInvoice/);
   assert.match(service, /current_approval_level:\s+nextApprovalLevel/);
-  assert.match(service, /notifyInvoiceNextLevel\(updatedInvoice, nextApprovalLevel/);
+  assert.match(service, /notifyPaymentApprovalAssigned|notifyInvoiceNextLevel/);
   assert.doesNotMatch(service, /current_approval_level:\s+comparison\.status === THREE_WAY_MATCH_STATUS\.MATCHED \? 'FINANCE_HEAD'/);
   assert.doesNotMatch(notifications, /if \(nextLevel === 'FINANCE_HEAD' \|\| nextLevel === 'L3'\) return/);
   assert.match(notifications, /Purchase Order Number/);

@@ -5,10 +5,14 @@ import {
   getInvoices,
   approveInvoice,
   rejectInvoice,
+  submitInvoice,
 } from "../../services/invoiceService";
+import { getErrorMessage, notify } from "../../utils/feedback";
 import {
+  Edit3,
   Eye,
   FileText,
+  Send,
   Plus,
   RefreshCw,
   Search,
@@ -75,7 +79,15 @@ const PAYMENT_STATUS_OPTIONS = [
 
 const CASE_MANAGER_STATUS_OPTIONS = [
   { value: "All Status", label: "All Status" },
+  { value: "DRAFT", label: "Draft" },
+  { value: "PENDING_THREE_WAY_MATCH", label: "Pending 3-Way Match" },
+  { value: "PENDING_ADMIN_REVIEW", label: "Pending Verification" },
+  { value: "ON_HOLD", label: "On Hold" },
+  { value: "APPROVED", label: "Approved" },
+  { value: "REJECTED", label: "Rejected" },
 ];
+
+const EDITABLE_STATUSES = new Set(["DRAFT", "ON_HOLD", "RETURNED", "RETURNED_FOR_CORRECTION"]);
 
 const InvoiceList = () => {
   const { user } = useAuth();
@@ -135,7 +147,7 @@ const InvoiceList = () => {
         };
 
         if (search.trim()) params.search = search.trim();
-        if (!isCaseManager && statusFilter) params.status = statusFilter;
+        if (statusFilter && statusFilter !== "All Status") params.status = statusFilter;
         if (!isCaseManager && paymentStatusFilter) params.paymentStatus = paymentStatusFilter;
 
         const response = await getInvoices(params);
@@ -189,15 +201,37 @@ const InvoiceList = () => {
     return false;
   };
 
+  const canManageDrafts = [ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN].includes(normalizedRole);
+
+  const canEditRow = (invoice) =>
+    canManageDrafts && EDITABLE_STATUSES.has(String(invoice?.status || "").toUpperCase());
+
+  const canSubmitRow = (invoice) =>
+    canManageDrafts && ["DRAFT", "ON_HOLD"].includes(String(invoice?.status || "").toUpperCase());
+
+  const handleSubmitDraft = async (id) => {
+    try {
+      setActionInProgressId(id);
+      await submitInvoice(id);
+      await loadInvoices(pagination.page);
+      notify.success("Invoice submitted for verification and three-way matching.");
+    } catch (err) {
+      console.error(err);
+      notify.error(getErrorMessage(err, "Unable to submit invoice"));
+    } finally {
+      setActionInProgressId(null);
+    }
+  };
+
   const handleApprove = async (id) => {
     try {
       setActionInProgressId(id);
       await approveInvoice(id);
       await loadInvoices(pagination.page);
-      alert("Invoice approved successfully");
+      notify.success("Invoice approved successfully");
     } catch (err) {
       console.error(err);
-      alert(err?.response?.data?.message || "Unable to approve invoice");
+      notify.error(getErrorMessage(err, "Unable to approve invoice"));
     } finally {
       setActionInProgressId(null);
     }
@@ -208,10 +242,10 @@ const InvoiceList = () => {
       setActionInProgressId(id);
       await rejectInvoice(id, `Rejected by ${user?.role || "approver"}`);
       await loadInvoices(pagination.page);
-      alert("Invoice rejected successfully");
+      notify.success("Invoice rejected successfully");
     } catch (err) {
       console.error(err);
-      alert(err?.response?.data?.message || "Unable to reject invoice");
+      notify.error(getErrorMessage(err, "Unable to reject invoice"));
     } finally {
       setActionInProgressId(null);
     }
@@ -219,7 +253,7 @@ const InvoiceList = () => {
 
   const hasActiveFilters = Boolean(
     search.trim() ||
-      (!isCaseManager && (statusFilter || paymentStatusFilter)),
+      (isCaseManager ? statusFilter && statusFilter !== "All Status" : (statusFilter || paymentStatusFilter)),
   );
 
   const handleClearFilters = () => {
@@ -318,7 +352,7 @@ const InvoiceList = () => {
 
           {normalizedRole === ROLES.CASE_MANAGER && (
             <Link
-              to="/invoices/create"
+              to="/invoices/new"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-700 shadow-sm sm:h-10 sm:px-4 sm:text-sm"
             >
               <Plus size={16} />
@@ -550,37 +584,40 @@ const InvoiceList = () => {
                 </div>
 
                 <div className="overflow-x-auto custom-scrollbar">
-                  <table className="w-full min-w-[1150px] divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                  <table className="w-full min-w-[1280px] divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                     <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <tr>
                         <th className="w-[145px] px-4 py-3.5 whitespace-nowrap">
-                          Invoice #
+                          Invoice Number
+                        </th>
+                        <th className="w-[125px] px-4 py-3.5 whitespace-nowrap">
+                          PO Number
                         </th>
                         <th className="w-[130px] px-4 py-3.5 whitespace-nowrap">
-                          PO #
+                          GRN Number
                         </th>
-                        <th className="min-w-[210px] max-w-[260px] px-4 py-3.5">
+                        <th className="min-w-[200px] max-w-[250px] px-4 py-3.5">
                           Vendor
                         </th>
-                        <th className="w-[120px] px-4 py-3.5 whitespace-nowrap">
+                        <th className="w-[115px] px-4 py-3.5 whitespace-nowrap">
                           Invoice Date
                         </th>
-                        <th className="w-[140px] px-4 py-3.5 text-right whitespace-nowrap">
-                          Amount
+                        <th className="w-[135px] px-4 py-3.5 text-right whitespace-nowrap">
+                          Grand Total
                         </th>
                         <th className="w-[135px] px-4 py-3.5 text-center whitespace-nowrap">
                           3-Way Match
                         </th>
-                        <th className="w-[170px] px-4 py-3.5 text-center whitespace-nowrap">
-                          Approval Status
+                        <th className="w-[165px] px-4 py-3.5 text-center whitespace-nowrap">
+                          Status
                         </th>
-                        <th className="w-[135px] px-4 py-3.5 text-center whitespace-nowrap">
+                        <th className="w-[140px] px-4 py-3.5 text-center whitespace-nowrap">
                           Payment Status
                         </th>
-                        <th className="w-[120px] px-4 py-3.5 whitespace-nowrap">
-                          Created Date
+                        <th className="w-[145px] px-4 py-3.5 whitespace-nowrap">
+                          Created By
                         </th>
-                        <th className="w-[125px] px-4 py-3.5 text-right whitespace-nowrap sticky right-0 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs border-l border-slate-200/60 dark:border-slate-800 shadow-[-6px_0_10px_rgba(0,0,0,0.02)]">
+                        <th className="w-[190px] px-4 py-3.5 text-right whitespace-nowrap sticky right-0 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs border-l border-slate-200/60 dark:border-slate-800 shadow-[-6px_0_10px_rgba(0,0,0,0.02)]">
                           Actions
                         </th>
                       </tr>
@@ -609,6 +646,17 @@ const InvoiceList = () => {
                               </span>
                             ) : (
                               <span className="text-slate-400 italic">None</span>
+                            )}
+                          </td>
+
+                          {/* GRN Number */}
+                          <td className="px-4 py-3.5 font-mono text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
+                            {row.grnNumber && row.grnNumber !== "N/A" ? (
+                              <span className="inline-block rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                                {row.grnNumber}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
                             )}
                           </td>
 
@@ -651,17 +699,48 @@ const InvoiceList = () => {
 
                           {/* Payment Status */}
                           <td className="px-4 py-3.5 text-center whitespace-nowrap">
-                            <StatusBadge status={row.paymentStatus} />
+                            <StatusBadge
+                              status={
+                                String(row.status || "").toUpperCase() === "APPROVED" &&
+                                String(row.paymentStatus || "").toUpperCase() === "UNPAID"
+                                  ? "PAYMENT_PENDING"
+                                  : row.paymentStatus
+                              }
+                            />
                           </td>
 
-                          {/* Created Date */}
-                          <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap">
-                            {formatDate(row.createdAt)}
+                          {/* Created By */}
+                          <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 text-xs whitespace-nowrap">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[130px]">
+                              {row.createdBy && row.createdBy !== "-" ? row.createdBy : "System"}
+                            </p>
+                            <p className="text-[11px] text-slate-400">{formatDate(row.createdAt)}</p>
                           </td>
 
                           {/* Actions (Sticky Right Column) */}
                           <td className="px-4 py-3.5 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800/90 border-l border-slate-100 dark:border-slate-800 shadow-[-6px_0_10px_rgba(0,0,0,0.02)]">
                             <div className="flex items-center justify-end gap-1.5">
+                              {canEditRow(row) && (
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/invoices/${row.id}/edit`)}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-2.5 text-xs font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100"
+                                >
+                                  <Edit3 size={12} />
+                                  Edit
+                                </button>
+                              )}
+                              {canSubmitRow(row) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSubmitDraft(row.id)}
+                                  disabled={actionInProgressId === row.id}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  <Send size={12} />
+                                  Submit
+                                </button>
+                              )}
                               {canActOnInvoice(row, user?.role) && (
                                 <>
                                   <button
@@ -723,9 +802,14 @@ const InvoiceList = () => {
                               PO: {row.poNumber}
                             </span>
                           )}
+                          {row.grnNumber && row.grnNumber !== "N/A" && (
+                            <span className="inline-flex items-center rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                              GRN: {row.grnNumber}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-[11px] text-slate-400 flex items-center gap-1">
-                          <Clock size={11} /> Created {formatDate(row.createdAt)}
+                          <Clock size={11} /> {formatDate(row.createdAt)} {row.createdBy && row.createdBy !== "-" ? `· ${row.createdBy}` : ""}
                         </p>
                       </div>
 
@@ -788,13 +872,20 @@ const InvoiceList = () => {
                           Payment Status
                         </span>
                         <div className="mt-0.5">
-                          <StatusBadge status={row.paymentStatus} />
+                          <StatusBadge
+                            status={
+                              String(row.status || "").toUpperCase() === "APPROVED" &&
+                              String(row.paymentStatus || "").toUpperCase() === "UNPAID"
+                                ? "PAYMENT_PENDING"
+                                : row.paymentStatus
+                            }
+                          />
                         </div>
                       </div>
                     </div>
 
                     {/* Card Action Buttons */}
-                    <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80">
                       <button
                         type="button"
                         onClick={() => navigate(`/invoices/${row.id}`)}
@@ -803,6 +894,27 @@ const InvoiceList = () => {
                         <Eye size={14} />
                         <span>View Details</span>
                       </button>
+                      {canEditRow(row) && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/invoices/${row.id}/edit`)}
+                          className="inline-flex h-9 items-center justify-center gap-1 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-3 text-xs font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100"
+                        >
+                          <Edit3 size={13} />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {canSubmitRow(row) && (
+                        <button
+                          type="button"
+                          onClick={() => handleSubmitDraft(row.id)}
+                          disabled={actionInProgressId === row.id}
+                          className="inline-flex h-9 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <Send size={13} />
+                          <span>Submit</span>
+                        </button>
+                      )}
 
                       {canActOnInvoice(row, user?.role) && (
                         <div className="flex items-center gap-1.5">
@@ -856,7 +968,7 @@ const InvoiceList = () => {
                   </button>
                 ) : normalizedRole === ROLES.CASE_MANAGER ? (
                   <Link
-                    to="/invoices/create"
+                    to="/invoices/new"
                     className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition"
                   >
                     <Plus size={15} />

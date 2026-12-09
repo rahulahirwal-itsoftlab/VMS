@@ -10,14 +10,21 @@ router.use(protect);
 
 /**
  * GET /api/v1/audit-logs
- * Query: entityType, entityId, action, performedById, dateFrom, dateTo, page, limit, source
- * Access: Super Admin (observation)
+ * Query: entityType, entityId, action, performedById, role, warehouseId, status, dateFrom, dateTo, search, page, limit
+ * Access: Super Admin / authorized Finance Head (observation)
  */
 router.get('/', authorize(PERMISSION_KEYS.VIEW_AUDIT_LOGS), auditController.getAuditLogs);
 
 /**
+ * GET /api/v1/audit-logs/filters
+ * Query lookup options for warehouses, actors, roles, entity types, actions, statuses
+ * Access: Super Admin / authorized Finance Head (observation)
+ */
+router.get('/filters', authorize(PERMISSION_KEYS.VIEW_AUDIT_LOGS), auditController.getAuditFilterOptions);
+
+/**
  * GET /api/v1/audit-logs/:id
- * Access: Super Admin
+ * Access: Super Admin / authorized Finance Head (observation)
  */
 router.get('/:id', authorize(PERMISSION_KEYS.VIEW_AUDIT_LOGS), auditController.getAuditLogById);
 

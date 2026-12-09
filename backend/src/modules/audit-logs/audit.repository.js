@@ -2,7 +2,7 @@ import prisma from '../../config/prisma.js';
 
 class AuditRepository {
   /**
-   * Find audit logs from the new AuditLog table (with IP/browser/old/new values).
+   * Find audit logs from the AuditLog table (with IP/browser/old/new values).
    * Falls back to legacy ApprovalLog if needed.
    */
   async findAll({ where = {}, skip = 0, take = 50, orderBy = { created_at: 'desc' }, source = 'audit' }) {
@@ -54,34 +54,36 @@ class AuditRepository {
   }
 
   /**
-   * Get combined audit logs (new AuditLog + legacy ApprovalLog) for an entity.
+   * Get combined audit logs (AuditLog + legacy ApprovalLog) for an entity.
    */
   async findByEntity(entityType, entityId) {
     const [newLogs, legacyLogs] = await Promise.all([
       prisma.auditLog.findMany({
-        where:   { entity_type: entityType, entity_id: entityId },
+        where: { entity_type: entityType, entity_id: entityId },
         orderBy: { created_at: 'asc' },
         include: {
           performed_by: {
-            select: { id: true, email: true, first_name: true, last_name: true, role: true },
+            select: { id: true, employee_id: true, email: true, first_name: true, last_name: true, role: true },
           },
         },
       }),
-      prisma.approvalLog.findMany({
-        where:   { entity_type: entityType, entity_id: entityId },
-        orderBy: { created_at: 'asc' },
-        include: {
-          performed_by: {
-            select: { id: true, email: true, first_name: true, last_name: true, role: true },
-          },
-        },
-      }),
+      typeof prisma.approvalLog?.findMany === 'function'
+        ? prisma.approvalLog.findMany({
+            where: { entity_type: entityType, entity_id: entityId },
+            orderBy: { created_at: 'asc' },
+            include: {
+              performed_by: {
+                select: { id: true, employee_id: true, email: true, first_name: true, last_name: true, role: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
     ]);
 
-    // Merge and deduplicate (prefer new logs)
-    const combined = [...newLogs, ...legacyLogs].sort(
-      (a, b) => new Date(a.created_at) - new Date(b.created_at),
-    );
+    const combined = [
+      ...newLogs.map((row) => ({ ...row, log_source: 'audit_log' })),
+      ...legacyLogs.map((row) => ({ ...row, log_source: 'approval_log' })),
+    ].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
     return combined;
   }
 }

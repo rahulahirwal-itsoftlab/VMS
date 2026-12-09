@@ -79,40 +79,57 @@ export const invoiceIdSchema = z.object({
   params: uuidParamSchema,
 });
 
+const booleanFormField = (value) => value === true || value === 'true';
+const optionalUuid = (message) => z.preprocess(
+  (value) => (value === '' || value === null || value === undefined || value === 'null' || value === 'undefined' ? undefined : value),
+  z.string().uuid(message).optional(),
+);
+
 export const createInvoiceSchema = z.object({
   body: z.object({
-    purchaseOrderId: z.string().uuid('Invalid purchase order ID format').optional(),
-    vendorId: z.string().uuid('Invalid vendor ID format').optional(),
-    grnId: z.string().uuid('Invalid GRN ID format').optional(),
-    deliveryChallanId: z.string().uuid('Invalid Delivery Challan ID format').optional(),
-    ocrDocumentId: z.string().uuid('Invalid OCR document ID format').optional(),
-    ocrExtractionId: z.string().uuid('Invalid OCR extraction ID format').optional(),
-    ocrDraftId: z.string().uuid('Invalid OCR draft ID format').optional(),
-    invoiceNumber: z.string().trim().min(1).max(100).optional(),
-    amount: z.coerce.number().positive().optional(),
+    purchaseOrderId: optionalUuid('Invalid purchase order ID format'),
+    vendorId: optionalUuid('Invalid vendor ID format'),
+    grnId: optionalUuid('Invalid GRN ID format'),
+    deliveryChallanId: optionalUuid('Invalid Delivery Challan ID format'),
+    ocrDocumentId: optionalUuid('Invalid OCR document ID format'),
+    ocrExtractionId: optionalUuid('Invalid OCR extraction ID format'),
+    ocrDraftId: optionalUuid('Invalid OCR draft ID format'),
+    invoiceNumber: z.string().trim().max(100).optional(),
+    amount: z.coerce.number().nonnegative().optional(),
     currency: z.string().optional().default('INR'),
+    saveAsDraft: z.preprocess(booleanFormField, z.boolean().optional().default(false)),
+    paymentTerms: z.string().trim().max(200).optional(),
+    description: z.string().trim().max(2000).optional(),
+    remarks: z.string().trim().max(2000).optional(),
     invoiceCreationMethod: z.enum(INVOICE_CREATION_METHODS, { message: 'Invoice creation method is required.' }).optional().default('MANUAL'),
     invoiceSource: z.enum(INVOICE_SOURCES, { message: 'Invoice Source is required.' }).optional().default('MANUAL_ENTRY'),
     invoiceCategory: z.enum(INVOICE_CATEGORIES, { message: 'Invoice Category is required.' }).optional().default('TAX_INVOICE'),
     invoiceDate: z.preprocess(
       (val) => (val ? new Date(val) : undefined),
-      z.date({ required_error: 'Invoice date is required', invalid_type_error: 'Invoice date must be a valid date' }),
+      z.date({ invalid_type_error: 'Invoice date must be a valid date' }).optional(),
     ),
     dueDate: z.preprocess(
       (val) => (val ? new Date(val) : undefined),
-      z.date({ required_error: 'Due Date is required', invalid_type_error: 'Due Date must be a valid date' }),
+      z.date({ invalid_type_error: 'Due Date must be a valid date' }).optional(),
     ),
-    lineItems: z.preprocess(parseJsonFormField, z.array(verifiedLineItemSchema).min(1, 'At least one verified line item is required.').max(200)),
+    lineItems: z.preprocess(parseJsonFormField, z.array(verifiedLineItemSchema).max(200).optional().default([])),
     taxSummary: z.preprocess(parseJsonFormField, z.record(z.string(), z.any()).optional()),
     ocrStatus: z.enum(['SUCCESS', 'PARTIAL_DATA', 'PARTIAL_SUCCESS', 'LOW_CONFIDENCE', 'FAILED']).optional(),
     ocrConfidence: z.coerce.number().min(0).max(100).optional(),
     ocrExtractedData: z.preprocess(parseJsonFormField, z.record(z.string(), z.any()).optional()),
   }).superRefine((data, ctx) => {
-    if (data.invoiceCreationMethod !== 'OCR' && !String(data.invoiceNumber || '').trim()) {
+    if (!data.saveAsDraft && !data.invoiceDate) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['invoiceNumber'],
-        message: 'Invoice Number is required for manual invoice creation.',
+        path: ['invoiceDate'],
+        message: 'Invoice date is required.',
+      });
+    }
+    if (!data.saveAsDraft && !data.dueDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dueDate'],
+        message: 'Due Date is required.',
       });
     }
     if (data.invoiceCreationMethod !== 'OCR' && !data.purchaseOrderId) {
@@ -120,6 +137,13 @@ export const createInvoiceSchema = z.object({
         code: z.ZodIssueCode.custom,
         path: ['purchaseOrderId'],
         message: 'Purchase Order ID is required for PO-based invoices.',
+      });
+    }
+    if (!data.saveAsDraft && (!Array.isArray(data.lineItems) || data.lineItems.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['lineItems'],
+        message: 'At least one verified line item is required.',
       });
     }
     if (data.invoiceCreationMethod === 'OCR' && !data.ocrDocumentId && !data.ocrDraftId) {
@@ -135,6 +159,7 @@ export const createInvoiceSchema = z.object({
 export const approvedPurchaseOrdersForInvoiceSchema = z.object({
   query: z.object({
     search: z.string().trim().optional(),
+    vendorId: z.string().uuid('Invalid vendor ID format').optional(),
     limit: z.coerce.number().int().positive().max(50).optional().default(25),
   }),
 });
@@ -170,6 +195,19 @@ export const invoiceCancelSchema = z.object({
 export const updateInvoiceSchema = z.object({
   params: uuidParamSchema,
   body: z.object({
+    purchaseOrderId: optionalUuid('Invalid purchase order ID format'),
+    vendorId: optionalUuid('Invalid vendor ID format'),
+    grnId: optionalUuid('Invalid GRN ID format'),
+    deliveryChallanId: optionalUuid('Invalid Delivery Challan ID format'),
+    ocrDocumentId: optionalUuid('Invalid OCR document ID format'),
+    ocrDraftId: optionalUuid('Invalid OCR draft ID format'),
+    invoiceNumber: z.string().trim().max(100).optional(),
+    amount: z.coerce.number().nonnegative().optional(),
+    currency: z.string().optional(),
+    saveAsDraft: z.preprocess(booleanFormField, z.boolean().optional().default(true)),
+    paymentTerms: z.string().trim().max(200).optional(),
+    description: z.string().trim().max(2000).optional(),
+    invoiceCategory: z.enum(INVOICE_CATEGORIES).optional(),
     invoiceDate: z.preprocess(
       (val) => (val ? new Date(val) : undefined),
       z.date({ invalid_type_error: 'Invoice date must be a valid date' }).optional(),
@@ -179,8 +217,16 @@ export const updateInvoiceSchema = z.object({
       z.date({ invalid_type_error: 'Due Date must be a valid date' }).optional(),
     ),
     remarks: z.string().trim().max(2000, 'Remarks cannot exceed 2000 characters').optional(),
-    lineItems: z.array(z.record(z.any())).optional(),
+    lineItems: z.preprocess(parseJsonFormField, z.array(verifiedLineItemSchema).max(200).optional()),
+    taxSummary: z.preprocess(parseJsonFormField, z.record(z.string(), z.any()).optional()),
     reason: z.string().trim().max(500, 'Reason cannot exceed 500 characters').optional(),
+  }),
+});
+
+export const holdInvoiceSchema = z.object({
+  params: uuidParamSchema,
+  body: z.object({
+    remarks: z.string().trim().min(3, 'Hold reason must be at least 3 characters').max(1000),
   }),
 });
 
@@ -229,6 +275,7 @@ const ALL_STATUSES = [
   INVOICE_STATUS.PENDING_TEAM_LEAD,
   INVOICE_STATUS.PENDING_MANAGER,
   INVOICE_STATUS.PENDING_FINANCE_HEAD,
+  INVOICE_STATUS.ON_HOLD,
   INVOICE_STATUS.APPROVED,
   INVOICE_STATUS.REJECTED,
   INVOICE_STATUS.PAID,
@@ -282,6 +329,7 @@ export default {
   updateInvoiceSchema,
   adminReviewApproveSchema,
   adminReviewRejectSchema,
+  holdInvoiceSchema,
   invoiceDeleteSchema,
   invoiceRestoreSchema,
   financeHeadRemarkSchema,

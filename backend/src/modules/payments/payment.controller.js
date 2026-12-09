@@ -28,8 +28,16 @@ class PaymentController {
   });
 
   approvePayment = asyncHandler(async (req, res) => {
-    const payment = await paymentService.approvePayment(req.params.id, req.user, req.body?.remarks, req.body?.referenceNo);
-    res.status(200).json({ success: true, message: 'Payment approved successfully.', data: payment });
+    const payment = await paymentService.approvePayment(req.params.id, req.user, req.body?.remarks, req.body?.referenceNo || req.body?.referenceNumber);
+    res.status(200).json({ success: true, message: 'Payment request approved and UTR validated. Execute settlement to complete payout.', data: payment });
+  });
+
+  executePayment = asyncHandler(async (req, res) => {
+    const payment = await paymentService.executePayment(req.params.id, req.user, req.body || {}, req.file || null);
+    const statusMsg = payment?.status === 'FAILED'
+      ? 'Payment transaction marked as FAILED and recorded.'
+      : 'Payment settlement executed and recorded successfully.';
+    res.status(200).json({ success: true, message: statusMsg, data: payment });
   });
 
   rejectPayment = asyncHandler(async (req, res) => {
@@ -70,6 +78,11 @@ class PaymentController {
   getCompletedPayments = asyncHandler(async (req, res) => {
     const result = await paymentService.getCompletedPayments(req.query, req.user);
     res.status(200).json({ success: true, ...result });
+  });
+
+  getPaymentPipeline = asyncHandler(async (req, res) => {
+    const pipeline = await paymentService.getPaymentPipeline(req.user);
+    res.status(200).json({ success: true, data: pipeline });
   });
 
   getPaymentStats = asyncHandler(async (req, res) => {

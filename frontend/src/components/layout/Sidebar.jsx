@@ -18,8 +18,7 @@ import {
 } from "lucide-react";
 
 import LogoIcon from "../common/LogoIcon";
-import { navigation } from "../../constants/navigation";
-import { hasPermission, normalizeRoleKey } from "../../config/permissions";
+import { hasPermission, normalizeRoleKey, PERMISSIONS } from "../../config/permissions";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { useSidebar } from "../../context/SidebarContext";
@@ -59,7 +58,7 @@ const WAREHOUSE_DEMO_NAVIGATION = [
         title: "Receipt Documents",
         icon: ClipboardCheck,
         path: "/warehouse/receipt-documents",
-        activePaths: ["/warehouse/receipt-documents"],
+        activePaths: ["/warehouse/receipt-documents", "/warehouse/receipt-documents/new", "/warehouse/receipt-documents/create"],
       },
       {
         title: "Stock Inward",
@@ -101,6 +100,20 @@ const WAREHOUSE_DEMO_NAVIGATION = [
   },
 ];
 
+const WAREHOUSE_ACTIVE_PATHS = [
+  "/warehouse",
+  "/warehouse/warehouses",
+  "/warehouse/items",
+  "/warehouse/stock",
+  "/warehouse/receipt-documents",
+  "/warehouse/inward",
+  "/warehouse/outward",
+  "/warehouse/transfers",
+  "/warehouse/adjustments",
+  "/warehouse/movements",
+  "/warehouse/reports",
+];
+
 const SUPER_ADMIN_NAVIGATION = [
   {
     section: "MAIN",
@@ -109,23 +122,33 @@ const SUPER_ADMIN_NAVIGATION = [
         title: "Dashboard",
         icon: LayoutDashboard,
         path: "/dashboard",
+        permission: PERMISSIONS.VIEW_DASHBOARD,
       },
     ],
   },
   {
-    section: "PROCUREMENT",
+    section: "ADMINISTRATION",
     items: [
       {
         title: "Invoices",
         icon: Receipt,
         path: "/invoices",
         activePaths: ["/invoices"],
+        permission: PERMISSIONS.VIEW_INVOICES,
+      },
+      {
+        title: "Receipt Documents",
+        icon: ClipboardCheck,
+        path: "/receipt-documents",
+        activePaths: ["/receipt-documents"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
       },
       {
         title: "Three-Way Matching",
         icon: GitCompare,
         path: "/three-way-matching",
         activePaths: ["/three-way-matching"],
+        permission: PERMISSIONS.VIEW_THREE_WAY_MATCHING,
       },
       {
         title: "Reports",
@@ -138,24 +161,28 @@ const SUPER_ADMIN_NAVIGATION = [
           "/super-admin/reports/invoices",
           "/super-admin/reports/payments",
         ],
+        permission: PERMISSIONS.VIEW_VENDOR_REPORTS,
       },
       {
         title: "Audit Logs",
         icon: History,
         path: "/audit-logs",
-        activePaths: ["/audit-logs"],
+        activePaths: ["/audit-logs", "/super-admin/audit-logs"],
+        permission: PERMISSIONS.VIEW_AUDIT_LOGS,
       },
       {
         title: "Notifications",
         icon: Bell,
         path: "/notifications",
         activePaths: ["/notifications"],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
       },
       {
         title: "Users",
         icon: Users,
         path: "/users",
-        activePaths: ["/users", "/users/create"],
+        activePaths: ["/users", "/users/new", "/users/create"],
+        permission: PERMISSIONS.MANAGE_USERS,
       },
     ],
   },
@@ -166,19 +193,8 @@ const SUPER_ADMIN_NAVIGATION = [
         title: "Warehouse",
         icon: Warehouse,
         path: "/warehouse",
-        activePaths: [
-          "/warehouse",
-          "/warehouse/warehouses",
-          "/warehouse/items",
-          "/warehouse/stock",
-          "/warehouse/receipt-documents",
-          "/warehouse/inward",
-          "/warehouse/outward",
-          "/warehouse/transfers",
-          "/warehouse/adjustments",
-          "/warehouse/movements",
-          "/warehouse/reports",
-        ],
+        activePaths: WAREHOUSE_ACTIVE_PATHS,
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
     ],
   },
@@ -192,6 +208,7 @@ const CASE_MANAGER_NAVIGATION = [
         title: "Dashboard",
         icon: LayoutDashboard,
         path: "/dashboard",
+        permission: PERMISSIONS.VIEW_DASHBOARD,
       },
     ],
   },
@@ -203,54 +220,63 @@ const CASE_MANAGER_NAVIGATION = [
         icon: LogoIcon,
         path: "/vendors",
         activePaths: ["/vendors"],
+        permission: PERMISSIONS.VIEW_VENDORS,
       },
       {
         title: "Product Request",
         icon: PackagePlus,
         path: "/product-requests",
         activePaths: ["/product-requests"],
+        permission: PERMISSIONS.VIEW_PRODUCT_REQUESTS,
       },
       {
         title: "Compare Quotation",
         icon: GitCompareArrows,
         path: "/compare-quotations",
         activePaths: ["/compare-quotations"],
+        permission: PERMISSIONS.VIEW_QUOTATION_COMPARISONS,
       },
       {
         title: "Purchase Orders",
         icon: ShoppingCart,
         path: "/purchase-orders",
         activePaths: ["/purchase-orders"],
+        permission: PERMISSIONS.VIEW_PURCHASE_ORDERS,
       },
       {
         title: "Receipt Documents",
         icon: ClipboardCheck,
         path: "/receipt-documents",
-        activePaths: ["/receipt-documents", "/receipt-documents/new"],
+        activePaths: ["/receipt-documents", "/receipt-documents/new", "/receipt-documents/create"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
       },
       {
         title: "Invoices",
         icon: Receipt,
         path: "/invoices",
         activePaths: ["/invoices"],
+        permission: PERMISSIONS.VIEW_INVOICES,
       },
       {
         title: "Three-Way Matching",
         icon: GitCompare,
         path: "/three-way-matching",
         activePaths: ["/three-way-matching"],
+        permission: PERMISSIONS.VIEW_THREE_WAY_MATCHING,
       },
       {
         title: "Payments",
         icon: Wallet,
         path: "/payments",
         activePaths: ["/payments", "/payment-history"],
+        permission: PERMISSIONS.VIEW_PAYMENTS,
       },
       {
         title: "Notifications",
         icon: Bell,
         path: "/notifications",
         activePaths: ["/notifications"],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
       },
     ],
   },
@@ -261,19 +287,8 @@ const CASE_MANAGER_NAVIGATION = [
         title: "Warehouse",
         icon: Warehouse,
         path: "/warehouse",
-        activePaths: [
-          "/warehouse",
-          "/warehouse/warehouses",
-          "/warehouse/items",
-          "/warehouse/stock",
-          "/warehouse/receipt-documents",
-          "/warehouse/inward",
-          "/warehouse/outward",
-          "/warehouse/transfers",
-          "/warehouse/adjustments",
-          "/warehouse/movements",
-          "/warehouse/reports",
-        ],
+        activePaths: WAREHOUSE_ACTIVE_PATHS,
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
     ],
   },
@@ -287,6 +302,7 @@ const TEAM_LEAD_NAVIGATION = [
         title: "Dashboard",
         icon: LayoutDashboard,
         path: "/dashboard",
+        permission: PERMISSIONS.VIEW_DASHBOARD,
       },
     ],
   },
@@ -298,45 +314,155 @@ const TEAM_LEAD_NAVIGATION = [
         icon: Wallet,
         path: "/approvals",
         activePaths: ["/approvals", "/payment-approvals"],
+        permission: PERMISSIONS.VIEW_APPROVALS,
       },
       {
         title: "Product Requests",
         icon: PackagePlus,
         path: "/product-requests",
         activePaths: ["/product-requests"],
+        permission: PERMISSIONS.VIEW_PRODUCT_REQUESTS,
+      },
+      {
+        title: "Receipt Documents",
+        icon: ClipboardCheck,
+        path: "/receipt-documents",
+        activePaths: ["/receipt-documents"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
       },
       {
         title: "Notifications",
         icon: Bell,
         path: "/notifications",
         activePaths: ["/notifications"],
-      },
-    ],
-  },
-  {
-    section: "WAREHOUSE",
-    items: [
-      {
-        title: "Warehouse",
-        icon: Warehouse,
-        path: "/warehouse",
-        activePaths: [
-          "/warehouse",
-          "/warehouse/warehouses",
-          "/warehouse/items",
-          "/warehouse/stock",
-          "/warehouse/receipt-documents",
-          "/warehouse/inward",
-          "/warehouse/outward",
-          "/warehouse/transfers",
-          "/warehouse/adjustments",
-          "/warehouse/movements",
-          "/warehouse/reports",
-        ],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
       },
     ],
   },
 ];
+
+const MANAGER_NAVIGATION = [
+  {
+    section: "MAIN",
+    items: [
+      {
+        title: "Dashboard",
+        icon: LayoutDashboard,
+        path: "/dashboard",
+        permission: PERMISSIONS.VIEW_DASHBOARD,
+      },
+    ],
+  },
+  {
+    section: "MANAGEMENT & APPROVALS",
+    items: [
+      {
+        title: "Payment Approvals",
+        icon: Wallet,
+        path: "/approvals",
+        activePaths: ["/approvals", "/payment-approvals"],
+        permission: PERMISSIONS.VIEW_APPROVALS,
+      },
+      {
+        title: "Product Requests",
+        icon: PackagePlus,
+        path: "/product-requests",
+        activePaths: ["/product-requests"],
+        permission: PERMISSIONS.VIEW_PRODUCT_REQUESTS,
+      },
+      {
+        title: "Receipt Documents",
+        icon: ClipboardCheck,
+        path: "/receipt-documents",
+        activePaths: ["/receipt-documents"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
+      },
+      {
+        title: "Notifications",
+        icon: Bell,
+        path: "/notifications",
+        activePaths: ["/notifications"],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
+      },
+    ],
+  },
+];
+
+const FINANCE_HEAD_NAVIGATION = [
+  {
+    section: "MAIN",
+    items: [
+      {
+        title: "Dashboard",
+        icon: LayoutDashboard,
+        path: "/dashboard",
+        permission: PERMISSIONS.VIEW_DASHBOARD,
+      },
+    ],
+  },
+  {
+    section: "FINANCE & VERIFICATION",
+    items: [
+      {
+        title: "Vendors",
+        icon: LogoIcon,
+        path: "/finance-head/vendors",
+        activePaths: ["/finance-head/vendors", "/vendors"],
+        permission: PERMISSIONS.VIEW_VENDORS,
+      },
+      {
+        title: "Receipt Documents",
+        icon: ClipboardCheck,
+        path: "/receipt-documents",
+        activePaths: ["/receipt-documents"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
+      },
+      {
+        title: "Three-Way Matching",
+        icon: GitCompare,
+        path: "/three-way-matching",
+        activePaths: ["/three-way-matching"],
+        permission: PERMISSIONS.VIEW_THREE_WAY_MATCHING,
+      },
+      {
+        title: "Payment Approvals",
+        icon: Wallet,
+        path: "/approvals",
+        activePaths: ["/approvals", "/payment-approvals"],
+        permission: PERMISSIONS.VIEW_APPROVALS,
+      },
+      {
+        title: "Payments",
+        icon: Wallet,
+        path: "/payments",
+        activePaths: ["/payments", "/payment-history"],
+        permission: PERMISSIONS.VIEW_PAYMENTS,
+      },
+      {
+        title: "Audit Logs",
+        icon: History,
+        path: "/audit-logs",
+        activePaths: ["/audit-logs", "/finance-head/audit-logs"],
+        permission: PERMISSIONS.VIEW_AUDIT_LOGS,
+      },
+      {
+        title: "Notifications",
+        icon: Bell,
+        path: "/notifications",
+        activePaths: ["/notifications"],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
+      },
+    ],
+  },
+];
+
+const ROLE_NAVIGATION_MAP = {
+  SUPER_ADMIN: SUPER_ADMIN_NAVIGATION,
+  CASE_MANAGER: CASE_MANAGER_NAVIGATION,
+  TEAM_LEAD: TEAM_LEAD_NAVIGATION,
+  MANAGER: MANAGER_NAVIGATION,
+  FINANCE_HEAD: FINANCE_HEAD_NAVIGATION,
+};
 
 const Sidebar = () => {
   const {
@@ -349,51 +475,23 @@ const Sidebar = () => {
   const { unreadCount } = useNotifications();
 
   const normalizedRole = normalizeRoleKey(user?.role);
-  const isSuperAdmin = normalizedRole === "SUPER_ADMIN";
-  const isCaseManager = normalizedRole === "CASE_MANAGER";
-  const isTeamLead = normalizedRole === "TEAM_LEAD";
   const warehouseDemoUser = !user && isWarehouseAuthenticated() ? getWarehouseUser() : null;
   const activeUser = user || warehouseDemoUser;
 
   const getNavigationSections = () => {
     if (warehouseDemoUser) return WAREHOUSE_DEMO_NAVIGATION;
-    if (isSuperAdmin) return SUPER_ADMIN_NAVIGATION;
-    if (isCaseManager) return CASE_MANAGER_NAVIGATION;
-    if (isTeamLead) return TEAM_LEAD_NAVIGATION;
+    const roleSections = ROLE_NAVIGATION_MAP[normalizedRole] || [];
 
-    const sections = [];
-    let currentSection = null;
-
-    for (const rawSection of navigation) {
-      const sectionTitle = rawSection.section;
-      const filteredItems = rawSection.items.filter((item) => {
-        return (
-          hasPermission(user, item.permission) &&
-          (!item.allowedRoles || item.allowedRoles.includes(user?.role)) &&
-          !item.excludedRoles?.includes(user?.role)
-        );
-      });
-
-      if (filteredItems.length === 0) continue;
-
-      if (sectionTitle) {
-        currentSection = {
-          section: sectionTitle,
-          items: [...filteredItems],
-        };
-        sections.push(currentSection);
-      } else if (currentSection) {
-        currentSection.items.push(...filteredItems);
-      } else {
-        currentSection = {
-          section: "PROCUREMENT",
-          items: [...filteredItems],
-        };
-        sections.push(currentSection);
-      }
-    }
-
-    return sections;
+    return roleSections
+      .map((section) => ({
+        ...section,
+        items: section.items.filter(
+          (item) =>
+            (!item.permission || hasPermission(user, item.permission)) &&
+            !item.excludedRoles?.includes(user?.role),
+        ),
+      }))
+      .filter((section) => section.items.length > 0);
   };
 
   const currentNavigation = getNavigationSections();

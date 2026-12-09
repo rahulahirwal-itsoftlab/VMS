@@ -15,6 +15,7 @@ import {
   comparisonIdSchema,
   createComparisonSchema,
   generatePoFromComparisonSchema,
+  holdComparisonSchema,
   listComparisonsSchema,
   quotationParamSchema,
   recommendVendorSchema,
@@ -53,8 +54,9 @@ const APPROVAL_ACCESS = [
 
 router.use(protect);
 
-// Existing approval configuration lookup (non-ID route BEFORE /:id)
+// Existing approval configuration & number generation lookups (non-ID routes BEFORE /:id)
 router.get('/approval-config', authorize(VIEW_ACCESS), quotationComparisonController.getApprovalConfig);
+router.get('/next-quotation-number', authorize(MANAGE_ACCESS), quotationComparisonController.getNextQuotationNumber);
 
 router.get(
   '/',
@@ -141,6 +143,13 @@ router.post(
   authorize(APPROVAL_ACCESS),
   validate(rejectComparisonSchema),
   quotationComparisonController.reject,
+);
+
+router.post(
+  '/:id/hold',
+  authorize(APPROVAL_ACCESS),
+  validate(holdComparisonSchema),
+  quotationComparisonController.hold,
 );
 
 router.post(

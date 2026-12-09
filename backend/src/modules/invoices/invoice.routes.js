@@ -5,6 +5,8 @@ import validate from '../../middleware/validate.middleware.js';
 import invoiceController from './invoice.controller.js';
 import {
   createInvoiceSchema,
+  updateInvoiceSchema,
+  holdInvoiceSchema,
   invoiceApproveSchema,
   invoiceRejectSchema,
   invoiceCancelSchema,
@@ -85,11 +87,16 @@ router.get('/pending/finance-head',
   invoiceController.getPendingFinanceHead,
 );
 
-// ─── Approved Purchase Orders for Invoice Selection ─────────────────────────────
+// ─── Approved Purchase Orders & Next Number for Invoice Creation ───────────────
 router.get('/approved-purchase-orders',
   authorize(READ_ROLES),
   validate(approvedPurchaseOrdersForInvoiceSchema),
   invoiceController.getApprovedPurchaseOrdersForInvoice,
+);
+
+router.get('/next-number',
+  authorize([ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN]),
+  invoiceController.getNextInvoiceNumber,
 );
 
 
@@ -131,7 +138,6 @@ router
   .post(
     authorize([
       ROLES.CASE_MANAGER,
-      ROLES.FINANCE_HEAD,
       ROLES.SUPER_ADMIN,
     ]),
     uploadInvoiceFile.fields([
@@ -168,9 +174,35 @@ router.get('/:id/pdf',
   validate(invoiceIdSchema),
   invoiceController.downloadInvoicePdf,
 );
+router.get('/:id/attachment',
+  authorize(READ_ROLES),
+  validate(invoiceIdSchema),
+  invoiceController.downloadUploadedAttachment,
+);
+
+router.put('/:id',
+  authorize([ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN]),
+  uploadInvoiceFile.fields([
+    { name: 'invoiceFile', maxCount: 1 },
+    { name: 'supportingDocuments', maxCount: 10 }
+  ]),
+  validate(updateInvoiceSchema),
+  invoiceController.updateInvoice,
+);
+
+router.post('/:id/submit',
+  authorize([ROLES.CASE_MANAGER, ROLES.SUPER_ADMIN]),
+  validate(invoiceIdSchema),
+  invoiceController.submitInvoice,
+);
 
 
 // ─── Role-Level Approval Actions ──────────────────────────────────────────────
+router.patch('/:id/hold',
+  authorize([...APPROVER_ROLES, ROLES.SUPER_ADMIN]),
+  validate(holdInvoiceSchema),
+  invoiceController.holdInvoice,
+);
 router.patch('/:id/approve',
   authorize(APPROVER_ROLES),
   validate(invoiceApproveSchema),

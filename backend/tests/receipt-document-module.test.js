@@ -122,6 +122,7 @@ const UUIDS = {
   PO_SMALL: '30000000-0000-4000-8000-000000000001',
   PO_MEDIUM: '30000000-0000-4000-8000-000000000002',
   PO_CANCELLED: '30000000-0000-4000-8000-000000000003',
+  PO_HIGH: '30000000-0000-4000-8000-000000000004',
   WH_MAIN: '40000000-0000-4000-8000-000000000001',
   WH_INACTIVE: '40000000-0000-4000-8000-000000000002',
   INV_ITEM_1: '50000000-0000-4000-8000-000000000001',
@@ -253,6 +254,25 @@ const POS = [
     ],
   },
   {
+    id: UUIDS.PO_HIGH,
+    po_number: 'PO-2026-0003',
+    vendor_id: UUIDS.VENDOR,
+    vendor: VENDOR,
+    status: 'created',
+    amount: 150000,
+    currency: 'INR',
+    department: 'Infrastructure',
+    requester: 'Carol Infra',
+    buyer: 'Case Manager',
+    order_date: new Date('2026-11-22'),
+    expected_delivery_date: new Date('2026-12-07'),
+    deleted_at: null,
+    created_at: new Date(),
+    line_items: [
+      { item_code: 'SRV-RACK-01', item_name: 'Rack Server Node', unit: 'NOS', quantity: 3, unit_price: 50000 },
+    ],
+  },
+  {
     id: UUIDS.PO_CANCELLED,
     po_number: 'PO-2026-9999',
     vendor_id: UUIDS.VENDOR,
@@ -372,6 +392,7 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     stub(prisma.vendor, 'findMany', async () => [VENDOR]);
     stub(prisma.warehouse, 'findUnique', async ({ where }) => WAREHOUSES.find((w) => w.id === where.id) || null);
     stub(prisma.warehouse, 'findMany', async ({ where }) => WAREHOUSES.filter((w) => matchWhere(w, where)));
+    stub(prisma.warehouse, 'count', async ({ where }) => WAREHOUSES.filter((w) => matchWhere(w, where)).length);
 
     stub(prisma.purchaseOrder, 'findMany', async ({ where }) =>
       POS.filter((p) => matchWhere(p, where)).map((p) => ({
@@ -412,6 +433,15 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
         }
       }
       return hydrateReceipt(state.receipts[idx]);
+    });
+    stub(prisma.goodsReceiptNote, 'updateMany', async ({ where = {}, data = {} }) => {
+      let count = 0;
+      state.receipts = state.receipts.map((r) => {
+        if (!matchWhere(r, where)) return r;
+        count += 1;
+        return { ...r, ...data, updated_at: new Date() };
+      });
+      return { count };
     });
 
     stub(prisma.goodsReceiptItem, 'deleteMany', async ({ where }) => {
@@ -514,6 +544,18 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     stub(prisma.notification, 'findFirst', async ({ where }) =>
       state.notifications.find((n) => matchWhere(n, where)) || null,
     );
+    stub(prisma.notification, 'findMany', async ({ where = {} }) =>
+      state.notifications.filter((n) => matchWhere(n, where)),
+    );
+    stub(prisma.notification, 'updateMany', async ({ where = {}, data = {} }) => {
+      let count = 0;
+      state.notifications = state.notifications.map((n) => {
+        if (!matchWhere(n, where)) return n;
+        count += 1;
+        return { ...n, ...data };
+      });
+      return { count };
+    });
     stub(prisma.notification, 'create', async ({ data }) => {
       const n = { id: nextUuid(), created_at: new Date(), ...data };
       state.notifications.push(n);
@@ -989,5 +1031,184 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     assert.equal(listRes.status, 200);
     assert.equal(listRes.body.data.summary.totalReceipts, 1);
     assert.equal(listRes.body.data.summary.draftCount, 1);
+  });
+
+  it('23. Warehouse API returns only active warehouses for Case Manager, rejects missing/inactive warehouse on Receipt Document, and prevents duplicate stock on repeated approval', async () => {
+    const cmToken = signToken(USERS[UUIDS.CM]);
+    const tlToken = signToken(USERS[UUIDS.TL]);
+
+    const whListRes = await invokeApp({
+      url: '/api/v1/warehouse/warehouses?status=ACTIVE&limit=200',
+      headers: { Authorization: `Bearer ${cmToken}` },
+    });
+    assert.equal(whListRes.status, 200);
+    assert.equal(whListRes.body.success, true);
+    assert.equal(whListRes.body.warehouses.length, 1);
+    assert.equal(whListRes.body.warehouses[0].id, UUIDS.WH_MAIN);
+    assert.equal(whListRes.body.warehouses[0].name, 'Central Warehouse');
+    assert.equal(whListRes.body.warehouses[0].location, 'Mumbai, MH');
+    assert.equal(whListRes.body.warehouses[0].status, 'ACTIVE');
+
+    const missingWhRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_SMALL,
+        items: [{ item_code: 'LAP-PRO-14', item_name: 'Enterprise Laptop', ordered_quantity: 10, received_quantity: 2, accepted_quantity: 2, unit_price: 800 }],
+      },
+    });
+    assert.equal(missingWhRes.status, 400);
+
+    const inactiveWhRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_SMALL,
+        warehouseId: UUIDS.WH_INACTIVE,
+        items: [{ item_code: 'LAP-PRO-14', item_name: 'Enterprise Laptop', ordered_quantity: 10, received_quantity: 2, accepted_quantity: 2, unit_price: 800 }],
+      },
+    });
+    assert.equal(inactiveWhRes.status, 400);
+
+    const createRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_SMALL,
+        warehouseId: UUIDS.WH_MAIN,
+        submitImmediately: true,
+        items: [{ item_code: 'LAP-PRO-14', item_name: 'Enterprise Laptop', ordered_quantity: 10, received_quantity: 3, accepted_quantity: 3, unit_price: 800 }],
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const receiptId = createRes.body.data.id;
+
+    const appFirst = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${receiptId}/approve`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: {},
+    });
+    assert.equal(appFirst.status, 200);
+    assert.equal(state.warehouseStocks.length, 1);
+    assert.equal(state.warehouseStocks[0].warehouse_id, UUIDS.WH_MAIN);
+    assert.equal(state.warehouseStocks[0].total_quantity, 3);
+
+    const appRepeat = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${receiptId}/approve`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: {},
+    });
+    assert.equal(appRepeat.status, 400);
+    assert.equal(state.warehouseStocks[0].total_quantity, 3);
+    assert.equal(state.stockInwards.length, 1);
+  });
+
+  it('24. Verification workflow supports Hold (ON_HOLD) without inventory update, routes by ₹10k / ₹100k thresholds, and notifies role pools', async () => {
+    const cmToken = signToken(USERS[UUIDS.CM]);
+    const tlToken = signToken(USERS[UUIDS.TL]);
+    const mgrToken = signToken(USERS[UUIDS.MGR]);
+    const fhToken = signToken(USERS[UUIDS.FH]);
+
+    // <= 10,000 routes to TEAM_LEAD
+    const rLow = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_SMALL,
+        warehouseId: UUIDS.WH_MAIN,
+        submitImmediately: true,
+        items: [{ item_code: 'LAP-PRO-14', item_name: 'Enterprise Laptop', ordered_quantity: 10, received_quantity: 2, accepted_quantity: 2, unit_price: 800 }],
+      },
+    });
+    assert.equal(rLow.status, 201);
+    assert.equal(rLow.body.data.required_approval_role, 'TEAM_LEAD');
+
+    // Manager cannot hold Team Lead receipt
+    const forbiddenHold = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${rLow.body.data.id}/hold`,
+      headers: { Authorization: `Bearer ${mgrToken}` },
+      body: { reason: 'Wrong tier check' },
+    });
+    assert.equal(forbiddenHold.status, 403);
+
+    // Team Lead places receipt On Hold -> zero stock updates, audit & approval logs recorded
+    const holdRes = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${rLow.body.data.id}/hold`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: { reason: 'Awaiting serial number inspection check' },
+    });
+    assert.equal(holdRes.status, 200);
+    assert.equal(holdRes.body.data.status, 'ON_HOLD');
+    assert.equal(state.warehouseStocks.length, 0);
+    assert.equal(state.stockInwards.length, 0);
+    assert.ok(state.auditLogs.some((a) => a.action === 'receipt_on_hold'));
+    assert.ok(state.approvalLogs.some((a) => a.action === 'ON_HOLD'));
+    assert.ok(state.notifications.some((n) => n.type === 'RECEIPT_ON_HOLD'));
+
+    // Held receipt can subsequently be approved by Team Lead -> inventory updates now
+    const appAfterHold = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${rLow.body.data.id}/approve`,
+      headers: { Authorization: `Bearer ${tlToken}` },
+      body: { remarks: 'Serial numbers verified' },
+    });
+    assert.equal(appAfterHold.status, 200);
+    assert.equal(appAfterHold.body.data.inventory_posting_status, 'POSTED');
+    assert.equal(state.warehouseStocks[0].total_quantity, 2);
+
+    // 10,001..99,999 -> MANAGER; >= 100,000 -> FINANCE_HEAD
+    const rMid = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_MEDIUM,
+        warehouseId: UUIDS.WH_MAIN,
+        submitImmediately: true,
+        items: [{ item_code: 'MOD-NEW-99', item_name: 'Industrial Barcode Scanner', ordered_quantity: 5, received_quantity: 5, accepted_quantity: 5, unit_price: 10000 }],
+      },
+    });
+    assert.equal(rMid.status, 201);
+    assert.equal(rMid.body.data.required_approval_role, 'MANAGER');
+
+    const rHigh = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { Authorization: `Bearer ${cmToken}` },
+      body: {
+        purchaseOrderId: UUIDS.PO_HIGH,
+        warehouseId: UUIDS.WH_MAIN,
+        submitImmediately: true,
+        items: [{ item_code: 'SRV-RACK-01', item_name: 'Rack Server Node', ordered_quantity: 3, received_quantity: 3, accepted_quantity: 3, unit_price: 50000 }],
+      },
+    });
+    assert.equal(rHigh.status, 201);
+    assert.equal(rHigh.body.data.required_approval_role, 'FINANCE_HEAD');
+
+    // Manager cannot approve Finance Head receipt; Finance Head can
+    const mgrOnHigh = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${rHigh.body.data.id}/approve`,
+      headers: { Authorization: `Bearer ${mgrToken}` },
+      body: {},
+    });
+    assert.equal(mgrOnHigh.status, 403);
+
+    const fhApprove = await invokeApp({
+      method: 'POST',
+      url: `/api/v1/receipt-documents/${rHigh.body.data.id}/approve`,
+      headers: { Authorization: `Bearer ${fhToken}` },
+      body: {},
+    });
+    assert.equal(fhApprove.status, 200);
+    assert.equal(fhApprove.body.data.status, 'ACCEPTED');
   });
 });

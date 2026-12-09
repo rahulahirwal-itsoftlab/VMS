@@ -14,7 +14,7 @@ const invoiceInclude = {
           purchase_order: true,
         },
         orderBy: { created_at: 'desc' },
-        take: 1,
+        take: 10,
       },
       delivery_challans: {
         where: { deleted_at: null },

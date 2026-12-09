@@ -16,6 +16,12 @@ import {
 } from './vendor.constants.js';
 import prisma from '../../config/prisma.js';
 import { removeUploadedFile } from './vendor-document.upload.js';
+import {
+  actorDisplayName,
+  buildActorMeta,
+  createAuditEntrySafely,
+  sanitizeAuditPayload,
+} from '../../utils/audit-helper.js';
 
 const VENDOR_DOCUMENT_TYPES = {
   GST_CERTIFICATE: 'GST Certificate',
@@ -430,6 +436,23 @@ class VendorService {
       await ensureVendorIsUnique(payload);
       const vendorCode = await generateVendorCode();
       const vendor = await vendorRepository.create(mapVendorData(payload, user.id, vendorCode));
+      await createAuditEntrySafely(prisma, {
+        entityType: 'vendor',
+        entityId: vendor.id,
+        action: 'vendor_created',
+        toStatus: vendor.status,
+        user,
+        remarks: `Vendor ${vendor.name} (${vendor.vendor_code}) created by ${actorDisplayName(user)}.`,
+        newValue: {
+          vendorId: vendor.id,
+          vendorCode: vendor.vendor_code,
+          vendorName: vendor.name,
+          referenceNumber: vendor.vendor_code,
+          email: vendor.email,
+          status: vendor.status,
+          approvalStatus: vendor.approval_status,
+        },
+      });
       notificationService.notifyVendorApprovalRequested(vendor).catch(() => {});
       return vendor;
     } catch (error) {
@@ -481,6 +504,10 @@ class VendorService {
           { vendor_code: { contains: query.search, mode: 'insensitive' } },
           { email: { contains: query.search, mode: 'insensitive' } },
           { tax_id: { contains: query.search, mode: 'insensitive' } },
+          { gst_number: { contains: query.search, mode: 'insensitive' } },
+          { contact_person: { contains: query.search, mode: 'insensitive' } },
+          { account_holder: { contains: query.search, mode: 'insensitive' } },
+          { pan_number: { contains: query.search, mode: 'insensitive' } },
         ],
       }),
     };
@@ -602,8 +629,18 @@ class VendorService {
               from_status: vendor.approval_status,
               to_status: VENDOR_PENDING_CHANGE_STATUS.PENDING_APPROVAL,
               performed_by_id: user.id,
-              old_value: Object.fromEntries(Object.keys(updateData).map((key) => [key, vendor[key] ?? null])),
-              new_value: pendingChanges,
+              remarks: `Pending changes submitted for vendor ${vendor.name} (${vendor.vendor_code}).`,
+              old_value: sanitizeAuditPayload(
+                Object.fromEntries(Object.keys(updateData).map((key) => [key, vendor[key] ?? null]))
+              ),
+              new_value: sanitizeAuditPayload({
+                ...pendingChanges,
+                vendorId: vendor.id,
+                vendorCode: vendor.vendor_code,
+                vendorName: vendor.name,
+                referenceNumber: vendor.vendor_code,
+                ...buildActorMeta(user),
+              }),
             },
           });
 
@@ -650,11 +687,21 @@ class VendorService {
             entity_type: 'vendor',
             entity_id: id,
             action: 'vendor_updated',
+            from_status: vendor.status,
+            to_status: updated.status,
             performed_by_id: user.id,
-            old_value: Object.fromEntries(
-              Object.keys(updateData).map((key) => [key, vendor[key] ?? null]),
+            remarks: `Vendor ${updated.name} (${updated.vendor_code}) updated.`,
+            old_value: sanitizeAuditPayload(
+              Object.fromEntries(Object.keys(updateData).map((key) => [key, vendor[key] ?? null]))
             ),
-            new_value: updateData,
+            new_value: sanitizeAuditPayload({
+              ...updateData,
+              vendorId: updated.id,
+              vendorCode: updated.vendor_code,
+              vendorName: updated.name,
+              referenceNumber: updated.vendor_code,
+              ...buildActorMeta(user),
+            }),
           },
         });
 
@@ -772,8 +819,12 @@ class VendorService {
             approval_status: vendor.approval_status || null,
             pending_changes: vendor.pending_changes || null,
           },
-          new_value: {
+          new_value: sanitizeAuditPayload({
             ...statusData,
+            vendorId: vendor.id,
+            vendorCode: vendor.vendor_code,
+            vendorName: updated.name || vendor.name,
+            referenceNumber: vendor.vendor_code,
             appliedChanges: pendingChangesToApply,
             action: reviewAction,
             reason: body.reason || null,
@@ -781,7 +832,8 @@ class VendorService {
             blockCategory: body.blockCategory || null,
             followUpDate: body.followUpDate || null,
             remarks: body.remarks || null,
-          },
+            ...buildActorMeta(user),
+          }),
         },
       });
 

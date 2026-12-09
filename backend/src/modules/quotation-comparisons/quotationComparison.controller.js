@@ -23,6 +23,11 @@ class QuotationComparisonController {
     res.status(200).json({ success: true, data: config });
   });
 
+  getNextQuotationNumber = asyncHandler(async (_req, res) => {
+    const data = await quotationComparisonService.getNextQuotationNumber();
+    res.status(200).json({ success: true, data });
+  });
+
   list = asyncHandler(async (req, res) => {
     const result = await quotationComparisonService.listComparisons(req.query, req.user);
     res.status(200).json({ success: true, data: result.comparisons, ...result });
@@ -143,6 +148,20 @@ class QuotationComparisonController {
     res.status(200).json({
       success: true,
       message: 'Quotation comparison rejected.',
+      data,
+    });
+  });
+
+  hold = asyncHandler(async (req, res) => {
+    const data = await quotationComparisonService.holdComparison(
+      req.params.id,
+      req.body.holdReason,
+      req.user,
+      req,
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Quotation comparison placed on hold.',
       data,
     });
   });

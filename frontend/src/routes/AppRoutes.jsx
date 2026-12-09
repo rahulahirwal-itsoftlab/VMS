@@ -1,5 +1,5 @@
 import { Suspense, lazy } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useParams } from "react-router-dom";
 
 import DashboardLayout from "../layouts/DashboardLayout";
 
@@ -116,12 +116,10 @@ const RootRedirect = () => {
   return <Navigate to={isAuthenticated && user ? getDashboardPathForRole(user.role) : "/login"} replace />;
 };
 
-/* OCR temporarily disabled
 const LegacyOcrReviewRedirect = () => {
   const { draftId } = useParams();
   return <Navigate to={`/invoices/create/ocr/${draftId}`} replace />;
 };
-*/
 
 const AppRoutes = () => {
   return (
@@ -198,11 +196,10 @@ const AppRoutes = () => {
         <Route path="/invoices" element={renderLazyRoute(InvoiceList, "Loading invoices...")} />
         <Route path="/invoices/new" element={renderLazyRoute(InvoiceCreateEntry, "Loading invoice options...")} />
         <Route path="/invoices/create" element={renderLazyRoute(InvoiceCreate, "Loading invoice form...")} />
-        {/* OCR routes temporarily disabled; redirecting to manual invoice creation */}
-        <Route path="/invoices/create/ocr" element={<Navigate to="/invoices/create" replace />} />
-        <Route path="/invoices/create/ocr/:draftId" element={<Navigate to="/invoices/create" replace />} />
-        <Route path="/invoices/ocr/review/:draftId" element={<Navigate to="/invoices/create" replace />} />
-        <Route path="/invoices/ocr" element={<Navigate to="/invoices/create" replace />} />
+        <Route path="/invoices/create/ocr" element={renderLazyRoute(InvoiceCreate, "Loading PDF invoice extractor...")} />
+        <Route path="/invoices/create/ocr/:draftId" element={renderLazyRoute(InvoiceCreate, "Loading OCR invoice review...")} />
+        <Route path="/invoices/ocr/review/:draftId" element={<LegacyOcrReviewRedirect />} />
+        <Route path="/invoices/ocr" element={renderLazyRoute(InvoiceCreate, "Loading PDF invoice extractor...")} />
         <Route path="/invoices/:id" element={renderLazyRoute(InvoiceDetails, "Loading invoice...")} />
         <Route path="/invoices/:id/edit" element={renderLazyRoute(InvoiceCreate, "Loading invoice form...")} />
         <Route path="/invoices/:id/preview" element={renderLazyRoute(InvoiceDetails, "Loading invoice...")} />
@@ -213,6 +210,7 @@ const AppRoutes = () => {
         <Route path="/three-way-matching/:id" element={renderLazyRoute(MatchingDetail, "Loading matching detail...")} />
         <Route path="/receipt-documents" element={renderLazyRoute(ReceiptDocuments, "Loading receipt documents...")} />
         <Route path="/receipt-documents/new" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
+        <Route path="/receipt-documents/create" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
         <Route path="/receipt-documents/:id" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document...")} />
 
         {/* Notifications */}
@@ -261,6 +259,7 @@ const AppRoutes = () => {
         <Route path="/warehouse/stock" element={renderLazyRoute(StockDetails, "Loading stock inventory...")} />
         <Route path="/warehouse/receipt-documents" element={renderLazyRoute(ReceiptDocuments, "Loading receipt documents...")} />
         <Route path="/warehouse/receipt-documents/new" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
+        <Route path="/warehouse/receipt-documents/create" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document form...")} />
         <Route path="/warehouse/receipt-documents/:id" element={renderLazyRoute(ReceiptDocumentWorkspace, "Loading receipt document...")} />
         <Route path="/warehouse/inward" element={renderLazyRoute(StockInward, "Loading stock inward...")} />
         <Route path="/warehouse/outward" element={renderLazyRoute(StockOutward, "Loading stock outward...")} />

@@ -128,7 +128,7 @@ export const upsertQuotationSchema = z.object({
   }),
   body: z.object({
     vendorId: z.string({ required_error: 'Vendor is required.' }).uuid('Invalid Vendor ID.'),
-    quotationNumber: z.string({ required_error: 'Quotation number is required.' }).trim().min(1, 'Quotation number is required.').max(120),
+    quotationNumber: z.string().trim().max(120).optional().or(z.literal('')),
     quotationDate: z.preprocess(
       (val) => (val ? new Date(val) : undefined),
       z.date({ required_error: 'Quotation date is required.', invalid_type_error: 'Invalid quotation date.' }),
@@ -184,6 +184,17 @@ export const rejectComparisonSchema = z.object({
       .string({ required_error: 'Rejection reason is required.' })
       .trim()
       .min(3, 'Rejection reason must be at least 3 characters.')
+      .max(1000),
+  }),
+});
+
+export const holdComparisonSchema = z.object({
+  params: z.object({ id: uuidParam }),
+  body: z.object({
+    holdReason: z
+      .string({ required_error: 'Hold reason is required.' })
+      .trim()
+      .min(3, 'Hold reason must be at least 3 characters.')
       .max(1000),
   }),
 });

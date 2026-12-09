@@ -26,17 +26,21 @@ import vendorRepository from '../src/modules/vendors/vendor.repository.js';
 
 const root = path.resolve(process.cwd(), '..');
 
-test('Product Request permissions - Case Manager cannot self-approve, Team Lead / Manager / Finance Head can approve, Super Admin has all permissions', () => {
+test('Product Request permissions - Case Manager cannot self-approve, Team Lead / Manager can approve, Finance Head excluded, Super Admin has all permissions', () => {
   const cmPerms = getPermissionsForRole(ROLES.CASE_MANAGER);
   assert.equal(cmPerms.includes(PERMISSION_KEYS.VIEW_PRODUCT_REQUESTS), true);
   assert.equal(cmPerms.includes(PERMISSION_KEYS.MANAGE_PRODUCT_REQUESTS), true);
   assert.equal(cmPerms.includes(PERMISSION_KEYS.APPROVE_PRODUCT_REQUESTS), false);
 
-  for (const approverRole of [ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD]) {
+  for (const approverRole of [ROLES.TEAM_LEAD, ROLES.MANAGER]) {
     const perms = getPermissionsForRole(approverRole);
     assert.equal(perms.includes(PERMISSION_KEYS.VIEW_PRODUCT_REQUESTS), true);
     assert.equal(perms.includes(PERMISSION_KEYS.APPROVE_PRODUCT_REQUESTS), true);
   }
+
+  const fhPerms = getPermissionsForRole(ROLES.FINANCE_HEAD);
+  assert.equal(fhPerms.includes(PERMISSION_KEYS.VIEW_PRODUCT_REQUESTS), false);
+  assert.equal(fhPerms.includes(PERMISSION_KEYS.APPROVE_PRODUCT_REQUESTS), false);
 
   const adminPerms = getPermissionsForRole(ROLES.SUPER_ADMIN);
   assert.equal(adminPerms.includes(PERMISSION_KEYS.VIEW_PRODUCT_REQUESTS), true);
@@ -132,7 +136,7 @@ test('Product Request service - multi-stage RBAC approval hierarchy, clarificati
     const manager = { id: 'mgr-1', email: 'mgr@vms.test', role: ROLES.MANAGER };
     const financeHead = { id: 'fh-1', email: 'fh@vms.test', role: ROLES.FINANCE_HEAD };
 
-    // 1. Create a high-value request (> 100,000 => requires FINANCE_HEAD final approval) with attachment
+    // 1. Create a high-value request with attachment (2-stage approval: TEAM_LEAD -> MANAGER)
     const created = await productRequestService.createProductRequest(
       {
         requesterName: 'Maya Case',
@@ -155,7 +159,7 @@ test('Product Request service - multi-stage RBAC approval hierarchy, clarificati
 
     assert.equal(created.totalEstimatedAmount, 150000);
     assert.equal(created.status, 'PENDING_TEAM_LEAD');
-    assert.equal(created.requiredApprovalRole, ROLES.FINANCE_HEAD);
+    assert.equal(created.requiredApprovalRole, ROLES.MANAGER);
     assert.equal(created.attachments.length, 1);
     assert.equal(created.attachments[0].url, '/uploads/product-requests/pr-1-quote.pdf');
     assert.equal(created.remainingQuantity, 2);
@@ -193,16 +197,12 @@ test('Product Request service - multi-stage RBAC approval hierarchy, clarificati
       (err) => err.statusCode === 403,
     );
 
-    // 5. Stage 2: Manager approves -> moves to PENDING_FINANCE_HEAD (> 100,000)
+    // 5. Stage 2: Manager approves -> moves to final APPROVED
     const afterMgr = await productRequestService.approveProductRequest('pr-uuid-1', 'Manager verified.', manager);
-    assert.equal(afterMgr.status, 'PENDING_FINANCE_HEAD');
-
-    // 6. Stage 3: Finance Head approves -> moves to final APPROVED
-    const afterFH = await productRequestService.approveProductRequest('pr-uuid-1', 'Budget approved.', financeHead);
-    assert.equal(afterFH.status, 'APPROVED');
+    assert.equal(afterMgr.status, 'APPROVED');
 
     const detailed = await productRequestService.getProductRequestById('pr-uuid-1', caseManager);
-    assert.equal(detailed.approvalHistory.length, 6);
+    assert.equal(detailed.approvalHistory.length, 5);
     assert.equal(detailed.remainingQuantity, 3);
   } finally {
     prisma.$executeRawUnsafe = original.executeRawUnsafe;
@@ -391,7 +391,7 @@ test('Case Manager sidebar placement and role isolation - Product Request appear
   assert.ok(tlBlock.includes('/product-requests'), 'Team Lead sidebar must include Product Requests');
   assert.match(tlBlock, /title:\s*"Product Requests"/);
   assert.equal(superAdminBlock.includes('/product-requests'), false);
-  assert.match(sharedNavSrc, /title:\s*"Product Requests"[\s\S]*?path:\s*"\/product-requests"[\s\S]*?allowedRoles:\s*\[ROLES\.MANAGER,\s*ROLES\.FINANCE_HEAD\]/);
+  assert.match(sharedNavSrc, /title:\s*"Product Requests"[\s\S]*?path:\s*"\/product-requests"[\s\S]*?allowedRoles:\s*\[ROLES\.MANAGER\]/);
 });
 
 
@@ -422,19 +422,21 @@ test('Frontend Product Request RBAC - Case Manager (including stale cached permi
   assert.equal(canAccessPath({ role: 'Case Manager', permissions: [] }, '/product-requests'), true);
   assert.equal(canAccessPath({ role: 'case_manager' }, '/product-requests'), true);
 
-  // All 5 intended business roles
+  // Authorized business roles vs Finance Head (excluded)
   assert.equal(canAccessPath({ role: FE_ROLES.SUPER_ADMIN }, '/product-requests'), true);
   assert.equal(canAccessPath({ role: FE_ROLES.CASE_MANAGER }, '/product-requests'), true);
   assert.equal(canAccessPath({ role: FE_ROLES.TEAM_LEAD }, '/product-requests'), true);
-  assert.equal(canAccessPath({ role: FE_ROLES.FINANCE_HEAD }, '/product-requests'), true);
+  assert.equal(canAccessPath({ role: FE_ROLES.FINANCE_HEAD }, '/product-requests'), false);
   assert.equal(canAccessPath({ role: FE_ROLES.MANAGER }, '/product-requests'), true);
 
-  // Verify Team Lead / Manager / Finance Head cannot create requests, only view & approve
-  for (const role of [FE_ROLES.TEAM_LEAD, FE_ROLES.FINANCE_HEAD, FE_ROLES.MANAGER]) {
+  // Verify Team Lead / Manager cannot create requests, only view & approve; Finance Head has neither
+  for (const role of [FE_ROLES.TEAM_LEAD, FE_ROLES.MANAGER]) {
     assert.equal(hasPermission({ role }, FE_PERMS.VIEW_PRODUCT_REQUESTS), true);
     assert.equal(hasPermission({ role }, FE_PERMS.APPROVE_PRODUCT_REQUESTS), true);
     assert.equal(hasPermission({ role }, FE_PERMS.MANAGE_PRODUCT_REQUESTS), false);
   }
+  assert.equal(hasPermission({ role: FE_ROLES.FINANCE_HEAD }, FE_PERMS.VIEW_PRODUCT_REQUESTS), false);
+  assert.equal(hasPermission({ role: FE_ROLES.FINANCE_HEAD }, FE_PERMS.APPROVE_PRODUCT_REQUESTS), false);
 
   // Unauthorized role / unauthenticated user is denied access cleanly
   assert.equal(canAccessPath(null, '/product-requests'), false);
@@ -482,13 +484,15 @@ test('Backend Product Request APIs authorization matrix across Admin, Case Manag
   // Unauthenticated
   assert.equal(runRouteAuth('get', '/', null).error?.statusCode, 401);
 
-  // GET / and GET /:id allowed for all 5 VMS roles, denied (403) for unauthorized role
-  for (const u of [admin, caseManager, teamLead, finance, manager]) {
+  // GET / and GET /:id allowed for Admin / Case Manager / Team Lead / Manager; denied (403) for Finance Head and unauthorized role
+  for (const u of [admin, caseManager, teamLead, manager]) {
     assert.equal(runRouteAuth('get', '/', u).allowed, true, `GET / should allow ${u.role}`);
     assert.equal(runRouteAuth('get', '/:id', u).allowed, true, `GET /:id should allow ${u.role}`);
   }
-  assert.equal(runRouteAuth('get', '/', unauthorized).error?.statusCode, 403);
-  assert.equal(runRouteAuth('get', '/:id', unauthorized).error?.statusCode, 403);
+  for (const u of [finance, unauthorized]) {
+    assert.equal(runRouteAuth('get', '/', u).error?.statusCode, 403);
+    assert.equal(runRouteAuth('get', '/:id', u).error?.statusCode, 403);
+  }
 
   // POST / and PUT /:id/resubmit allowed ONLY for Admin & Case Manager; 403 for Team Lead / Finance / Manager / unauthorized
   for (const u of [admin, caseManager]) {
@@ -500,12 +504,12 @@ test('Backend Product Request APIs authorization matrix across Admin, Case Manag
     assert.equal(runRouteAuth('put', '/:id/resubmit', u).error?.statusCode, 403, `PUT /:id/resubmit must reject ${u.role}`);
   }
 
-  // POST /:id/approve, /:id/reject, /:id/clarify allowed for Admin / Team Lead / Finance / Manager; 403 for Case Manager & unauthorized
+  // POST /:id/approve, /:id/reject, /:id/clarify allowed for Admin / Team Lead / Manager; 403 for Case Manager / Finance / unauthorized
   for (const actionPath of ['/:id/approve', '/:id/reject', '/:id/clarify']) {
-    for (const u of [admin, teamLead, finance, manager]) {
+    for (const u of [admin, teamLead, manager]) {
       assert.equal(runRouteAuth('post', actionPath, u).allowed, true);
     }
-    for (const u of [caseManager, unauthorized]) {
+    for (const u of [caseManager, finance, unauthorized]) {
       assert.equal(runRouteAuth('post', actionPath, u).error?.statusCode, 403, `${actionPath} must reject ${u.role}`);
     }
   }
@@ -778,16 +782,7 @@ test('Express HTTP integration - GET /api/v1/product-requests returns 200 on emp
       body: { remarks: 'Approved by Manager' },
     });
     assert.equal(mgrApproveRes.status, 200);
-    assert.equal(mgrApproveRes.json.data.status, 'PENDING_FINANCE_HEAD');
-
-    const fhApproveRes = await invokeApp({
-      method: 'POST',
-      url: `${basePath}/${createJson.data.id}/approve`,
-      headers: { Authorization: `Bearer ${fhToken}` },
-      body: { remarks: 'Final approved by Finance Head' },
-    });
-    assert.equal(fhApproveRes.status, 200);
-    assert.equal(fhApproveRes.json.data.status, 'APPROVED');
+    assert.equal(mgrApproveRes.json.data.status, 'APPROVED');
 
     // 6. Updated summary & list reflect actual created + approved record
     const populatedRes = await invokeApp({
@@ -834,11 +829,11 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
   );
 
   // Manager sidebar, dashboard queue/card, and default filter assertions
-  assert.match(navSrc, /title:\s*"Product Requests"[\s\S]*?path:\s*"\/product-requests"[\s\S]*?allowedRoles:\s*\[ROLES\.MANAGER,\s*ROLES\.FINANCE_HEAD\]/);
+  assert.match(navSrc, /title:\s*"Product Requests"[\s\S]*?path:\s*"\/product-requests"[\s\S]*?allowedRoles:\s*\[ROLES\.MANAGER\]/);
   assert.match(managerDashSrc, /Pending Product Request Approvals/);
   assert.match(managerDashSrc, /Product Request Approval Queue/);
   assert.match(managerDashSrc, /\/product-requests\?status=PENDING_MANAGER/);
-  assert.match(prListSrc, /isManager\s*\?\s*"PENDING_MANAGER"/);
+  assert.match(prListSrc, /normalizedRole === ROLES\.MANAGER && status === "PENDING_MANAGER"/);
   assert.match(prListSrc, /canApproveRequests\s*&&\s*canApproveAtStage\(user\?\.role,\s*row\.status\)/);
   assert.match(prListSrc, /"Final Approved By"/);
   assert.match(prListSrc, /formatApprovalActionLabel\(item\.action\)/);
@@ -1006,20 +1001,18 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
       cmUser,
       {},
     );
-    assert.equal(smallPr.requiredApprovalRole, 'FINANCE_HEAD');
+    assert.equal(smallPr.requiredApprovalRole, 'MANAGER');
     assert.equal(smallPr.status, 'PENDING_TEAM_LEAD');
     const tlApprovedSmallPr = await productRequestService.approveProductRequest(smallPr.id, 'TL approved', tlUser, {});
     assert.equal(tlApprovedSmallPr.status, 'PENDING_MANAGER');
     const smallPendingDetail = await productRequestService.getProductRequestById(smallPr.id, mgrUser);
-    assert.equal(smallPendingDetail.approvalTimeline.length, 3);
+    assert.equal(smallPendingDetail.approvalTimeline.length, 2);
     assert.equal(smallPendingDetail.approvalTimeline[0].role, 'TEAM_LEAD');
     assert.equal(smallPendingDetail.approvalTimeline[0].status, 'Approved');
     assert.equal(smallPendingDetail.approvalTimeline[1].role, 'MANAGER');
     assert.equal(smallPendingDetail.approvalTimeline[1].status, 'Pending');
-    assert.equal(smallPendingDetail.approvalTimeline[2].role, 'FINANCE_HEAD');
-    assert.equal(smallPendingDetail.approvalTimeline[2].status, 'Not Started');
     assert.equal(smallPendingDetail.currentPendingApproverRole, 'MANAGER');
-    assert.equal(smallPendingDetail.nextApprovalStage, 'FINANCE_HEAD');
+    assert.equal(smallPendingDetail.nextApprovalStage, 'FINAL_APPROVAL');
     assert.equal(
       sentNotifications.some(
         (n) =>
@@ -1029,12 +1022,10 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
       ),
       true,
     );
-    const mgrApprovedSmallPr = await productRequestService.approveProductRequest(smallPr.id, 'Manager forwarded', mgrUser, {});
-    assert.equal(mgrApprovedSmallPr.status, 'PENDING_FINANCE_HEAD');
-    const fhApprovedSmallPr = await productRequestService.approveProductRequest(smallPr.id, 'Finance Head final', fhUser, {});
-    assert.equal(fhApprovedSmallPr.status, 'APPROVED');
+    const mgrApprovedSmallPr = await productRequestService.approveProductRequest(smallPr.id, 'Manager approved', mgrUser, {});
+    assert.equal(mgrApprovedSmallPr.status, 'APPROVED');
 
-    // 2. Medium PR (INR 25,000): Team Lead routes to Manager -> Manager routes to Finance Head
+    // 2. Medium PR (INR 25,000): Team Lead routes to Manager -> Manager final approves
     const medPr = await productRequestService.createProductRequest(
       {
         requesterName: 'Case Manager',
@@ -1050,7 +1041,7 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
       cmUser,
       {},
     );
-    assert.equal(medPr.requiredApprovalRole, 'FINANCE_HEAD');
+    assert.equal(medPr.requiredApprovalRole, 'MANAGER');
 
     const tlToMgr = await productRequestService.approveProductRequest(medPr.id, 'Forwarded to Manager', tlUser, {});
     assert.equal(tlToMgr.status, 'PENDING_MANAGER');
@@ -1075,25 +1066,22 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
     assert.equal(mgrCounts.pendingProductRequestApprovals, 1);
 
     const medDetail = await productRequestService.getProductRequestById(medPr.id, mgrUser);
-    assert.equal(medDetail.approvalTimeline.length, 3);
+    assert.equal(medDetail.approvalTimeline.length, 2);
     assert.equal(medDetail.approvalTimeline[0].status, 'Approved');
     assert.equal(medDetail.approvalTimeline[1].role, 'MANAGER');
     assert.equal(medDetail.approvalTimeline[1].status, 'Pending');
-    assert.equal(medDetail.approvalTimeline[2].role, 'FINANCE_HEAD');
     assert.equal(medDetail.currentPendingApproverRole, 'MANAGER');
-    assert.equal(medDetail.nextApprovalStage, 'FINANCE_HEAD');
+    assert.equal(medDetail.nextApprovalStage, 'FINAL_APPROVAL');
 
-    // Team Lead cannot re-approve PENDING_MANAGER stage (403); Manager escalates to PENDING_FINANCE_HEAD; Finance Head approves to final APPROVED
+    // Team Lead cannot re-approve PENDING_MANAGER stage (403); Manager approves to final APPROVED
     await assert.rejects(
       () => productRequestService.approveProductRequest(medPr.id, 'TL retry', tlUser, {}),
       (err) => err.statusCode === 403,
     );
-    const mgrEscalated = await productRequestService.approveProductRequest(medPr.id, 'Approved by Manager', mgrUser, {});
-    assert.equal(mgrEscalated.status, 'PENDING_FINANCE_HEAD');
-    const fhFinal = await productRequestService.approveProductRequest(medPr.id, 'Approved by Finance Head', fhUser, {});
-    assert.equal(fhFinal.status, 'APPROVED');
+    const mgrFinal = await productRequestService.approveProductRequest(medPr.id, 'Approved by Manager', mgrUser, {});
+    assert.equal(mgrFinal.status, 'APPROVED');
 
-    // 3. Large PR (INR 120,000 > 100,000): Team Lead -> Manager -> Finance Head
+    // 3. Large PR (INR 120,000): Team Lead -> Manager final approval
     const bigPr = await productRequestService.createProductRequest(
       {
         requesterName: 'Case Manager',
@@ -1110,15 +1098,8 @@ test('Manager Product Request approval workflow - hierarchy routing, Manager not
       {},
     );
     await productRequestService.approveProductRequest(bigPr.id, 'TL step', tlUser, {});
-    const mgrToFh = await productRequestService.approveProductRequest(bigPr.id, 'Manager escalated to Finance Head', mgrUser, {});
-    assert.equal(mgrToFh.status, 'PENDING_FINANCE_HEAD');
-    assert.equal(mgrToFh.currentApprovalLevel, 'FINANCE_HEAD');
-    assert.equal(
-      sentNotifications.some(
-        (n) => n.user_id === fhUser.id && n.entity_id === bigPr.id && n.role === 'FINANCE_HEAD',
-      ),
-      true,
-    );
+    const mgrBigFinal = await productRequestService.approveProductRequest(bigPr.id, 'Manager approved', mgrUser, {});
+    assert.equal(mgrBigFinal.status, 'APPROVED');
 
     // 4. Manager Hold & Block decisions update status cleanly and notify Case Manager
     const holdPr = await productRequestService.createProductRequest(

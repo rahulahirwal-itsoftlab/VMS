@@ -70,6 +70,16 @@ export const rejectPaymentApproval = async (id, rejectionReason = "") => {
   return res.data?.data;
 };
 
+export const holdPaymentApproval = async (id, holdReason = "") => {
+  const res = await api.post(`/v1/payment-approvals/${id}/hold`, { holdReason, remarks: holdReason });
+  return res.data?.data;
+};
+
+export const getPaymentApprovalConfig = async () => {
+  const res = await api.get("/v1/payment-approvals/config");
+  return res.data?.data || null;
+};
+
 export const getPaymentApprovalHistory = async (id) => {
   const res = await api.get(`/v1/payment-approvals/${id}/history`);
   return res.data?.data || [];

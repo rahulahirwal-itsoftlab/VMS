@@ -11,8 +11,12 @@ const paymentInclude = {
       currency: true,
       status: true,
       payment_status: true,
+      three_way_match_status: true,
+      deleted_at: true,
       paid_amount: true,
       remaining_amount: true,
+      created_by_id: true,
+      tax_summary: true,
     },
   },
   vendor: {
@@ -21,7 +25,16 @@ const paymentInclude = {
       name: true,
       vendor_code: true,
       gst_number: true,
-      email: true,
+      email: true, bank_name: true, account_holder: true, bank_account_no: true, ifsc_code: true, bank_branch: true,
+    },
+  },
+  three_way_match: {
+    select: {
+      id: true,
+      status: true,
+      match_percentage: true,
+      grn_snapshot: true,
+      grn: { select: { id: true, grn_number: true } },
     },
   },
   // Include the specific installment this payment is linked to (may be null for ONE_TIME)
@@ -156,15 +169,29 @@ class PaymentRepository {
         const totalRemAmt = Math.max(0, Math.round((totalPoAmt - totalPaidAmt) * 100) / 100);
 
         const isFullyPaid = remInsts === 0 && totalRemAmt <= 0.01;
-        const overallStatus = isFullyPaid ? 'SUCCESS' : (totalPaidAmt > 0 ? 'PARTIALLY_PAID' : 'PENDING');
+        const actionPriority = ['PENDING', 'INITIATED', 'PROCESSING', 'FAILED', 'RETURNED'];
+        let primaryPayment = latestPayment;
+        for (const targetStatus of actionPriority) {
+          const match = invoicePayments.find((pay) => pay.status === targetStatus);
+          if (match) {
+            primaryPayment = match;
+            break;
+          }
+        }
+
+        const hasActionableTx = actionPriority.includes(primaryPayment.status);
+        const resolvedStatus = hasActionableTx
+          ? primaryPayment.status
+          : (isFullyPaid ? 'SUCCESS' : (totalPaidAmt > 0 ? 'PARTIALLY_PAID' : primaryPayment.status));
 
         consolidated.push({
-          ...latestPayment,
-          amount: totalPoAmt,
+          ...primaryPayment,
+          amount: Number(primaryPayment.amount || 0),
           consolidatedTotalAmount: totalPoAmt,
           consolidatedPaidAmount: totalPaidAmt,
           consolidatedRemainingAmount: totalRemAmt,
-          status: overallStatus,
+          status: resolvedStatus,
+          invoicePaymentStatus: inv?.payment_status || (isFullyPaid ? 'PAID' : (totalPaidAmt > 0 ? 'PARTIALLY_PAID' : 'UNPAID')),
           payment_status: inv?.payment_status || (isFullyPaid ? 'PAID' : (totalPaidAmt > 0 ? 'PARTIALLY_PAID' : 'UNPAID')),
           transactions: invoicePayments,
         });

@@ -1,4 +1,5 @@
 import ApiError from '../utils/ApiError.js';
+import { normalizeRoleKey } from '../modules/auth/role-permissions.js';
 import { AUTH_MESSAGES } from '../modules/auth/auth.constants.js';
 
 /**
@@ -14,7 +15,7 @@ const authorize = (allowedAccess) => (req, res, next) => {
     }
 
     const userRole = req.user.role;
-    const normalizedRole = String(userRole || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    const normalizedRole = normalizeRoleKey(userRole);
     const userPermissions = req.user.permissions || [];
     const allowed = Array.isArray(allowedAccess) ? allowedAccess : [allowedAccess];
 

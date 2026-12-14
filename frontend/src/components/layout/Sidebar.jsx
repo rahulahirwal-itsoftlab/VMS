@@ -24,9 +24,8 @@ import { useNotifications } from "../../context/NotificationContext";
 import { useSidebar } from "../../context/SidebarContext";
 import SidebarItem from "./SidebarItem";
 import { formatRoleLabel } from "../../utils/displayFormatters";
-import { isWarehouseAuthenticated, getWarehouseUser } from "../../pages/Warehouse/warehouseAuth";
 
-const WAREHOUSE_DEMO_NAVIGATION = [
+const WAREHOUSE_NAVIGATION = [
   {
     section: "WAREHOUSE",
     items: [
@@ -35,66 +34,84 @@ const WAREHOUSE_DEMO_NAVIGATION = [
         icon: LayoutDashboard,
         path: "/warehouse",
         activePaths: ["/warehouse"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
       {
         title: "Warehouses",
         icon: Warehouse,
         path: "/warehouse/warehouses",
         activePaths: ["/warehouse/warehouses"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
       {
         title: "Item Master",
         icon: ShoppingCart,
         path: "/warehouse/items",
         activePaths: ["/warehouse/items"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
       {
         title: "Stock Details",
         icon: ClipboardCheck,
         path: "/warehouse/stock",
         activePaths: ["/warehouse/stock"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
       {
         title: "Receipt Documents",
         icon: ClipboardCheck,
         path: "/warehouse/receipt-documents",
         activePaths: ["/warehouse/receipt-documents", "/warehouse/receipt-documents/new", "/warehouse/receipt-documents/create"],
+        permission: PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
       },
       {
         title: "Stock Inward",
         icon: Receipt,
         path: "/warehouse/inward",
         activePaths: ["/warehouse/inward"],
+        permission: PERMISSIONS.MANAGE_STOCK_INWARD,
       },
       {
         title: "Stock Outward",
         icon: GitCompare,
         path: "/warehouse/outward",
         activePaths: ["/warehouse/outward"],
+        permission: PERMISSIONS.MANAGE_STOCK_OUTWARD,
       },
       {
         title: "Transfers",
         icon: Wallet,
         path: "/warehouse/transfers",
         activePaths: ["/warehouse/transfers"],
+        permission: PERMISSIONS.CREATE_STOCK_TRANSFER,
       },
       {
         title: "Adjustments",
         icon: Users,
         path: "/warehouse/adjustments",
         activePaths: ["/warehouse/adjustments"],
+        permission: PERMISSIONS.REQUEST_STOCK_ADJUSTMENT,
       },
       {
         title: "Movements",
         icon: History,
         path: "/warehouse/movements",
         activePaths: ["/warehouse/movements"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE,
       },
       {
         title: "Reports",
         icon: FileBarChart2,
         path: "/warehouse/reports",
         activePaths: ["/warehouse/reports"],
+        permission: PERMISSIONS.VIEW_WAREHOUSE_REPORTS,
+      },
+      {
+        title: "Notifications",
+        icon: Bell,
+        path: "/notifications",
+        activePaths: ["/notifications"],
+        permission: PERMISSIONS.VIEW_NOTIFICATIONS,
       },
     ],
   },
@@ -280,18 +297,6 @@ const CASE_MANAGER_NAVIGATION = [
       },
     ],
   },
-  {
-    section: "WAREHOUSE",
-    items: [
-      {
-        title: "Warehouse",
-        icon: Warehouse,
-        path: "/warehouse",
-        activePaths: WAREHOUSE_ACTIVE_PATHS,
-        permission: PERMISSIONS.VIEW_WAREHOUSE,
-      },
-    ],
-  },
 ];
 
 const TEAM_LEAD_NAVIGATION = [
@@ -462,6 +467,8 @@ const ROLE_NAVIGATION_MAP = {
   TEAM_LEAD: TEAM_LEAD_NAVIGATION,
   MANAGER: MANAGER_NAVIGATION,
   FINANCE_HEAD: FINANCE_HEAD_NAVIGATION,
+  WAREHOUSE: WAREHOUSE_NAVIGATION,
+  WAREHOUSE_MANAGER: WAREHOUSE_NAVIGATION,
 };
 
 const Sidebar = () => {
@@ -475,11 +482,9 @@ const Sidebar = () => {
   const { unreadCount } = useNotifications();
 
   const normalizedRole = normalizeRoleKey(user?.role);
-  const warehouseDemoUser = !user && isWarehouseAuthenticated() ? getWarehouseUser() : null;
-  const activeUser = user || warehouseDemoUser;
+  const activeUser = user;
 
   const getNavigationSections = () => {
-    if (warehouseDemoUser) return WAREHOUSE_DEMO_NAVIGATION;
     const roleSections = ROLE_NAVIGATION_MAP[normalizedRole] || [];
 
     return roleSections
@@ -609,7 +614,7 @@ const Sidebar = () => {
                   {profileName}
                 </h3>
                 <p className="truncate text-[10px] font-bold text-[#0090B8] dark:text-[#00E5FF] uppercase tracking-wider">
-                  {warehouseDemoUser ? "Warehouse Admin" : formatRoleLabel(activeUser?.role)}
+                  {formatRoleLabel(activeUser?.role)}
                 </p>
               </div>
             </div>

@@ -1,51 +1,14 @@
 import express from 'express';
 import { protect } from '../../middleware/auth.middleware.js';
 import authorize from '../../middleware/authorize.middleware.js';
-import prisma from '../../config/prisma.js';
-import { attachPermissions, PERMISSION_KEYS } from '../auth/role-permissions.js';
+import { PERMISSION_KEYS } from '../auth/role-permissions.js';
 import { ROLES } from '../../zodSchema/index.js';
 import receiptDocumentController from './receiptDocument.controller.js';
 import { uploadReceiptAttachments } from './receiptDocument.upload.js';
 
 const router = express.Router();
 
-/**
- * Supports standard VMS JWT authentication OR active Warehouse Portal static session.
- * Never bypasses auth unless explicit `x-warehouse-demo: true` is sent without Authorization.
- */
-const receiptDocumentAuth = async (req, res, next) => {
-  if (req.headers.authorization) {
-    return protect(req, res, next);
-  }
-
-  if (req.headers['x-warehouse-demo'] === 'true') {
-    try {
-      const warehouseOperator = await prisma.user.findFirst({
-        where: { role: ROLES.SUPER_ADMIN, status: 'ACTIVE', deleted_at: null },
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          first_name: true,
-          last_name: true,
-          status: true,
-          employee_id: true,
-        },
-      });
-      if (warehouseOperator) {
-        req.user = attachPermissions(warehouseOperator);
-        req.isWarehouseDemo = true;
-        return next();
-      }
-    } catch {
-      // Fall through to standard protect
-    }
-  }
-
-  return protect(req, res, next);
-};
-
-router.use(receiptDocumentAuth);
+router.use(protect);
 
 const VIEW_ROLES = [
   PERMISSION_KEYS.VIEW_RECEIPT_DOCUMENTS,
@@ -55,12 +18,14 @@ const VIEW_ROLES = [
   ROLES.MANAGER,
   ROLES.FINANCE_HEAD,
   ROLES.SUPER_ADMIN,
+  ROLES.WAREHOUSE,
 ];
 
 const MANAGE_ROLES = [
   PERMISSION_KEYS.MANAGE_RECEIPT_DOCUMENTS,
   ROLES.CASE_MANAGER,
   ROLES.SUPER_ADMIN,
+  ROLES.WAREHOUSE,
 ];
 
 const VERIFY_ROLES = [
@@ -76,6 +41,11 @@ router.get(
   '/eligible-purchase-orders',
   authorize(VIEW_ROLES),
   receiptDocumentController.getEligiblePurchaseOrders,
+);
+router.get(
+  '/warehouses',
+  authorize(VIEW_ROLES),
+  receiptDocumentController.getActiveWarehouses,
 );
 router.get(
   '/purchase-orders/:poId/context',

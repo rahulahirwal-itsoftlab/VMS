@@ -75,7 +75,6 @@ const isSkippedAuthPath = (url = "") =>
 
 const PUBLIC_UI_PATHS = [
   "/login",
-  "/warehouse/login",
   "/forgot-password",
   "/reset-password",
   "/activate-account",

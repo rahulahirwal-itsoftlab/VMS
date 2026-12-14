@@ -6,4 +6,5 @@ export const ROLE_HIERARCHY = Object.freeze({
   [ROLES.MANAGER]: 3,
   [ROLES.TEAM_LEAD]: 2,
   [ROLES.CASE_MANAGER]: 1,
+  [ROLES.WAREHOUSE]: 1,
 });

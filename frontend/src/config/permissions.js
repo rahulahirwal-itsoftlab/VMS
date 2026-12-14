@@ -4,6 +4,7 @@ export const ROLES = {
   TEAM_LEAD: "TEAM_LEAD",
   MANAGER: "MANAGER",
   FINANCE_HEAD: "FINANCE_HEAD",
+  WAREHOUSE: "WAREHOUSE",
 };
 
 export const ROLE_LABELS = {
@@ -12,6 +13,7 @@ export const ROLE_LABELS = {
   [ROLES.TEAM_LEAD]: "Team Lead",
   [ROLES.MANAGER]: "Manager",
   [ROLES.FINANCE_HEAD]: "Finance Head",
+  [ROLES.WAREHOUSE]: "Warehouse Manager",
 };
 
 export const PERMISSIONS = {
@@ -146,11 +148,6 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.VIEW_PAYMENTS,
     PERMISSIONS.CREATE_PAYMENT_REQUEST,
     PERMISSIONS.VIEW_NOTIFICATIONS,
-    PERMISSIONS.VIEW_WAREHOUSE,
-    PERMISSIONS.MANAGE_STOCK_INWARD,
-    PERMISSIONS.MANAGE_STOCK_OUTWARD,
-    PERMISSIONS.CREATE_STOCK_TRANSFER,
-    PERMISSIONS.REQUEST_STOCK_ADJUSTMENT,
     PERMISSIONS.VIEW_PRODUCT_REQUESTS,
     PERMISSIONS.MANAGE_PRODUCT_REQUESTS,
     PERMISSIONS.VIEW_QUOTATION_COMPARISONS,
@@ -236,10 +233,31 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
     PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS,
   ],
+  [ROLES.WAREHOUSE]: [
+    PERMISSIONS.VIEW_WAREHOUSE,
+    PERMISSIONS.MANAGE_ITEMS,
+    PERMISSIONS.MANAGE_STOCK_INWARD,
+    PERMISSIONS.MANAGE_STOCK_OUTWARD,
+    PERMISSIONS.CREATE_STOCK_TRANSFER,
+    PERMISSIONS.DISPATCH_STOCK_TRANSFER,
+    PERMISSIONS.RECEIVE_STOCK_TRANSFER,
+    PERMISSIONS.REQUEST_STOCK_ADJUSTMENT,
+    PERMISSIONS.VIEW_WAREHOUSE_REPORTS,
+    PERMISSIONS.EXPORT_WAREHOUSE_REPORTS,
+    PERMISSIONS.VIEW_RECEIPT_DOCUMENTS,
+    PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS,
+    PERMISSIONS.VIEW_NOTIFICATIONS,
+  ],
 };
 
-export const normalizeRoleKey = (role) =>
-  String(role || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+export const normalizeRoleKey = (role) => {
+  const normalized = String(role || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (normalized === "SUPERADMIN") return ROLES.SUPER_ADMIN;
+  if (normalized === "WAREHOUSE_MANAGER" || normalized === "WAREHOUSE_ADMIN") {
+    return ROLES.WAREHOUSE;
+  }
+  return normalized;
+};
 
 export const permissionsForUser = (user) => {
   const roleKey = normalizeRoleKey(user?.role);
@@ -262,8 +280,8 @@ export const ROUTE_PERMISSIONS = {
   "/receipt-documents/new": PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS,
   "/receipt-documents/create": PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS,
   "/warehouse/receipt-documents": PERMISSIONS.VIEW_WAREHOUSE,
-  "/warehouse/receipt-documents/new": PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS,
-  "/warehouse/receipt-documents/create": PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS,
+  "/warehouse/receipt-documents/new": PERMISSIONS.VIEW_WAREHOUSE,
+  "/warehouse/receipt-documents/create": PERMISSIONS.VIEW_WAREHOUSE,
   "/payments": PERMISSIONS.VIEW_PAYMENTS,
   "/payments/new": PERMISSIONS.CREATE_PAYMENT_REQUEST,
   "/payment-history": PERMISSIONS.VIEW_PAYMENTS,

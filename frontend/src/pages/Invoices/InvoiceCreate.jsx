@@ -1,4 +1,27 @@
-import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Eye, FileText, FileUp, RotateCcw, Save, ScanLine, Send, Trash2, Upload } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  Building2,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Eye,
+  FileText,
+  FileUp,
+  Layers,
+  Loader2,
+  PackageCheck,
+  Receipt,
+  RotateCcw,
+  Save,
+  ScanLine,
+  Send,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { Component, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
@@ -20,6 +43,12 @@ import {
 import { RequiredLabel } from "../../components/common/FormValidation";
 import DateInput from "../../components/common/DateInput";
 import { getErrorMessage, notify } from "../../utils/feedback";
+import {
+  formatInvoiceFileSize,
+  INVOICE_PDF_ACCEPT,
+  INVALID_INVOICE_PDF_MESSAGE,
+  validateInvoicePdfFile,
+} from "../../utils/invoiceFileValidation";
 import { fieldErrorClass } from "../../utils/validationMatrix";
 
 class InvoiceCreateErrorBoundary extends Component {
@@ -73,8 +102,8 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
   if (!ocrStep) return null;
 
   const stateMessages = {
-    IDLE: "Upload an invoice document to extract details.",
-    UPLOADING: "Uploading document...",
+    IDLE: "Upload a PDF invoice document to extract details.",
+    UPLOADING: "Uploading PDF document...",
     PARSING: "Extracting invoice details using OCR...",
     EXTRACTING: "Extracting invoice details using OCR...",
     MATCHING_VENDOR: "Matching vendor master details...",
@@ -82,18 +111,52 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
     COMPLETED: "Invoice details extracted successfully. Please review the information before creating the invoice.",
     PARTIAL_SUCCESS: "Some invoice details could not be detected. Please review and complete the missing fields.",
     FAILED: "Unable to process this document. Please try again or enter invoice details manually.",
-    INVALID_FILE: "Unsupported file type. Please upload PDF, PNG, JPG, or JPEG.",
+    INVALID_FILE: INVALID_INVOICE_PDF_MESSAGE,
   };
 
+  const isErrorState = ocrStep === "FAILED" || ocrStep === "INVALID_FILE";
+  const isDoneState = ocrStep === "COMPLETED";
+
   return (
-    <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/60 p-4 text-xs space-y-3">
-      <div className="flex items-center justify-between border-b border-blue-200 pb-2">
-        <span className="font-bold uppercase tracking-wider text-blue-900 flex items-center gap-2">
+    <div
+      className={`mt-4 rounded-xl border p-4 text-xs space-y-3 ${
+        isErrorState
+          ? "border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30"
+          : isDoneState
+            ? "border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30"
+            : "border-blue-200 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/30"
+      }`}
+    >
+      <div
+        className={`flex items-center justify-between border-b pb-2.5 ${
+          isErrorState
+            ? "border-red-200/80 dark:border-red-900/50"
+            : isDoneState
+              ? "border-emerald-200/80 dark:border-emerald-900/50"
+              : "border-blue-200/80 dark:border-blue-900/50"
+        }`}
+      >
+        <span
+          className={`font-bold uppercase tracking-wider flex items-center gap-2 ${
+            isErrorState
+              ? "text-red-800 dark:text-red-300"
+              : isDoneState
+                ? "text-emerald-800 dark:text-emerald-300"
+                : "text-blue-900 dark:text-blue-200"
+          }`}
+        >
+          {isDoneState ? (
+            <CheckCircle2 size={14} />
+          ) : isErrorState ? (
+            <AlertCircle size={14} />
+          ) : (
+            <Loader2 size={14} className="animate-spin" />
+          )}
           {stateMessages[ocrStep] || "Processing invoice document..."}
         </span>
       </div>
 
-      <p className="text-slate-700 font-medium leading-relaxed">
+      <p className="text-slate-700 dark:text-slate-300 font-medium leading-relaxed">
         {stateMessages[ocrStep] || "Review extracted invoice metadata below."}
       </p>
 
@@ -103,7 +166,7 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 transition shadow-sm"
+            className="rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white hover:bg-blue-700 transition shadow-2xs cursor-pointer"
           >
             Retry OCR
           </button>
@@ -112,7 +175,7 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
           <button
             type="button"
             onClick={onUploadAnother}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 transition shadow-sm"
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition shadow-2xs cursor-pointer"
           >
             Upload Another File
           </button>
@@ -121,7 +184,7 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
           <button
             type="button"
             onClick={onContinueManual}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 transition shadow-sm"
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition shadow-2xs cursor-pointer"
           >
             Continue Manually
           </button>
@@ -131,15 +194,33 @@ const OcrProgressStepper = ({ ocrStep, onRetry, onUploadAnother, onContinueManua
   );
 };
 
+const FormSectionHeader = ({ icon: Icon, title, subtitle, badge }) => (
+  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-5 sm:px-6 py-4">
+    <div className="flex items-center gap-3">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
+        <Icon className="h-5 w-5" />
+      </div>
+      <div>
+        <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 font-heading">
+          {title}
+        </h2>
+        {subtitle && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
+        )}
+      </div>
+    </div>
+    {badge}
+  </div>
+);
 
-
-const input = "h-11 w-full rounded-lg border border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none transition focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/25";
-const readOnly = "h-11 w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3 text-sm font-medium text-slate-700 dark:text-slate-200";
+const input =
+  "h-11 w-full rounded-xl border border-slate-300 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3.5 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none transition-all shadow-2xs hover:border-slate-400 dark:hover:border-slate-600 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60";
+const readOnly =
+  "h-11 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 px-3.5 text-sm font-semibold text-slate-700 dark:text-slate-200";
 const currency = (value) => `Rs. ${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const companyName = import.meta.env.VITE_COMPANY_NAME || "";
 const companyGst = import.meta.env.VITE_COMPANY_GST || "";
 const companyAddress = import.meta.env.VITE_COMPANY_ADDRESS || "";
-const MAX_INVOICE_FILE_SIZE = 20 * 1024 * 1024;
 const INVOICE_DRAFT_STORAGE_KEY = "vms_invoice_drafts_v1";
 
 const readSavedModeDraft = (modeKey) => {
@@ -219,15 +300,7 @@ const formatDate = (value) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "-" : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
-const SUPPORTED_INVOICE_MIMES = new Set(["application/pdf", "application/x-pdf", "image/png", "image/jpeg", "image/jpg", "image/tiff"]);
-const isSupportedInvoiceFile = (file) => {
-  if (!file) return false;
-  const mime = String(file.type || "").toLowerCase().trim();
-  const name = String(file.name || "").toLowerCase().trim();
-  if (mime && SUPPORTED_INVOICE_MIMES.has(mime)) return true;
-  return /\.(pdf|png|jpe?g|tiff?)$/i.test(name);
-};
-const formatFileSize = (size) => `${(Number(size || 0) / 1024 / 1024).toFixed(2)} MB`;
+// PDF-only validation and formatting imported from utils/invoiceFileValidation.js
 const firstValue = (...values) => values.find((value) => value !== undefined && value !== null && value !== "");
 const cleanIdString = (value) => {
   const s = String(value ?? "").trim();
@@ -504,22 +577,31 @@ const normalizeSummaryForForm = (summary = {}, items = [], fallbackAmount = 0) =
   };
 };
 
-const Field = ({ label, value, fallback = "Not Available" }) => {
+const Field = ({ label, value, fallback = "Not Available", mono = false }) => {
   const hasVal = value !== undefined && value !== null && value !== "" && value !== "[object Object]" && value !== "N/A" && value !== "Not Provided";
   return (
-    <div className="min-w-0 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/70 dark:bg-slate-900/60 p-3 shadow-2xs transition">
-      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{label}</p>
-      <p className={`mt-1.5 min-h-5 text-sm ${hasVal ? "font-semibold text-slate-900 dark:text-slate-100 break-all sm:break-words" : "font-medium text-slate-400 dark:text-slate-500 italic font-sans"}`}>
+    <div className="min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 transition">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">{label}</p>
+      <p
+        className={`mt-1 min-h-5 text-sm ${
+          hasVal
+            ? "font-semibold text-slate-900 dark:text-slate-100 break-words"
+            : "font-normal text-slate-400 dark:text-slate-500 italic"
+        } ${mono && hasVal ? "font-mono text-xs sm:text-sm" : ""}`}
+      >
         {hasVal ? value : fallback}
       </p>
     </div>
   );
 };
 
-const ErrorText = ({ message }) => (
-  message ? <p className="mt-2 text-xs font-semibold text-red-600">{message}</p> : null
-);
-
+const ErrorText = ({ message }) =>
+  message ? (
+    <p className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-red-600 dark:text-red-400">
+      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+      <span>{message}</span>
+    </p>
+  ) : null;
 const collectApiErrorMessages = (error) => {
   const data = error?.response?.data;
   const messages = [];
@@ -538,7 +620,9 @@ const collectApiErrorMessages = (error) => {
 
 const ItemInput = ({ label, value, onChange, type = "text", step = "any" }) => (
   <label className="block">
-    <span className="mb-2 block text-xs font-semibold uppercase text-slate-500">{label}</span>
+    <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+      {label}
+    </span>
     <input
       type={type}
       step={type === "number" ? step : undefined}
@@ -548,7 +632,6 @@ const ItemInput = ({ label, value, onChange, type = "text", step = "any" }) => (
     />
   </label>
 );
-
 const InvoiceCreate = () => {
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -1046,10 +1129,11 @@ const InvoiceCreate = () => {
       add("purchaseOrder", "Purchase Order", "Purchase Order details are still loading.");
     }
 
-    if (formData.invoiceFile && !isSupportedInvoiceFile(formData.invoiceFile)) {
-      add("invoiceAttachment", "Invoice Attachment", "Invoice file must be PDF, PNG, JPG, or JPEG.");
-    } else if (formData.invoiceFile && formData.invoiceFile.size > MAX_INVOICE_FILE_SIZE) {
-      add("invoiceAttachment", "Invoice Attachment", "Invoice file must be 20 MB or smaller.");
+    if (formData.invoiceFile) {
+      const fileCheck = validateInvoicePdfFile(formData.invoiceFile);
+      if (!fileCheck.valid) {
+        add("invoiceAttachment", "Invoice Attachment", fileCheck.message);
+      }
     }
 
     if (!asDraft && selectedPurchaseOrder) {
@@ -1268,6 +1352,8 @@ const InvoiceCreate = () => {
 
   const resetCurrentDraft = () => {
     clearSavedModeDraft(activeModeKey);
+    if (ocrFileInputRef.current) ocrFileInputRef.current.value = "";
+    if (manualFileInputRef.current) manualFileInputRef.current.value = "";
     setCreationError(null);
     setValidationErrors([]);
     setPoDetailsError(null);
@@ -1285,15 +1371,30 @@ const InvoiceCreate = () => {
     notify.info?.("Invoice form cleared.");
   };
 
+  const openFilePicker = (inputRef, { disabled = false } = {}) => {
+    if (disabled) return;
+    const inputEl = inputRef?.current;
+    if (!inputEl) return;
+    inputEl.value = "";
+    inputEl.click();
+  };
+
+  const openOcrFilePicker = () => openFilePicker(ocrFileInputRef, { disabled: ocrProcessing });
+  const openManualFilePicker = () => openFilePicker(manualFileInputRef);
+
   const setInvoiceFile = (file, { autoExtract = isOcrRoute } = {}) => {
     setCreationError(null);
     setValidationErrors((prev) => prev.filter((e) => e.field !== "invoiceAttachment"));
     if (!file) {
+      ocrPollingAbortRef.current?.abort();
+      setOcrProcessing(false);
+      if (ocrFileInputRef.current) ocrFileInputRef.current.value = "";
+      if (manualFileInputRef.current) manualFileInputRef.current.value = "";
       ocrUI("File selected", { selected: false });
       setFormData((prev) => ({
         ...prev,
         invoiceFile: null,
-        ...(isOcrRoute ? { ocrDocumentId: "", ocrDraftId: "", ocrExtractionId: "", ocrProcessingStatus: "" } : {}),
+        ...(isOcrRoute ? { ocrDocumentId: "", ocrDraftId: "", ocrExtractionId: "", ocrStatus: "", ocrProcessingStatus: "" } : {}),
       }));
       setManualFileStatus({ state: "idle", message: "", progress: 0 });
       setOcrNotice("");
@@ -1308,39 +1409,20 @@ const InvoiceCreate = () => {
     }
 
     ocrUI("File selected", { fileName: file.name, fileSize: file.size, fileType: file.type || "unknown" });
-    if (Number(file.size || 0) <= 0) {
-      const msg = "The selected document is empty (0 bytes). Please upload a valid invoice PDF.";
+    const fileCheck = validateInvoicePdfFile(file);
+    if (!fileCheck.valid) {
+      const msg = fileCheck.message;
+      const attachmentLabel = isOcrRoute ? "Invoice PDF" : "Supporting Document";
       if (isOcrRoute) {
-        setOcrStep("FAILED");
+        setOcrStep(fileCheck.code === "INVALID_FILE" ? "INVALID_FILE" : "FAILED");
         setOcrNotice(msg);
       } else {
         setManualFileStatus({ state: "error", message: msg, progress: 0 });
-        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
       }
-      notify.error(msg);
-      return;
-    }
-    if (!isSupportedInvoiceFile(file)) {
-      const msg = "Unsupported file format. Please upload a PDF, PNG, JPG, JPEG, or TIFF file.";
-      if (isOcrRoute) {
-        setOcrStep("FAILED");
-        setOcrNotice(msg);
-      } else {
-        setManualFileStatus({ state: "error", message: msg, progress: 0 });
-        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
-      }
-      notify.error(msg);
-      return;
-    }
-    if (Number(file.size || 0) > MAX_INVOICE_FILE_SIZE) {
-      const msg = "Invoice file must be 20 MB or smaller.";
-      if (isOcrRoute) {
-        setOcrStep("FAILED");
-        setOcrNotice(msg);
-      } else {
-        setManualFileStatus({ state: "error", message: msg, progress: 0 });
-        setValidationErrors((prev) => [...prev.filter((e) => e.field !== "invoiceAttachment"), { field: "invoiceAttachment", label: "Supporting Document", message: msg }]);
-      }
+      setValidationErrors((prev) => [
+        ...prev.filter((e) => e.field !== "invoiceAttachment"),
+        { field: "invoiceAttachment", label: attachmentLabel, message: msg },
+      ]);
       notify.error(msg);
       return;
     }
@@ -1471,14 +1553,11 @@ const InvoiceCreate = () => {
       notify.error("Select an invoice document before processing.");
       return;
     }
-    if (!isSupportedInvoiceFile(file)) {
-      setOcrStep("FAILED");
-      setOcrNotice("Unsupported file format for OCR. Please upload a PDF, PNG, JPG, JPEG, or TIFF file.");
-      return;
-    }
-    if (Number(file.size || 0) <= 0) {
-      setOcrStep("FAILED");
-      setOcrNotice("The selected invoice document is empty. Please upload a valid file.");
+    const fileCheck = validateInvoicePdfFile(file);
+    if (!fileCheck.valid) {
+      setOcrStep(fileCheck.code === "INVALID_FILE" ? "INVALID_FILE" : "FAILED");
+      setOcrNotice(fileCheck.message);
+      notify.error(fileCheck.message);
       return;
     }
 
@@ -1922,980 +2001,1598 @@ const InvoiceCreate = () => {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(createdId || "").trim());
 
     return (
-      <div className="max-w-3xl mx-auto my-12 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-8 shadow-lg text-slate-900 space-y-6">
-        <div className="flex items-center gap-4 border-b border-emerald-200 pb-5">
-          <div className="grid h-12 w-12 place-items-center rounded-xl bg-emerald-600 text-white font-bold shadow-md">
-            ✓
+      <div className="mx-auto my-10 max-w-3xl overflow-hidden rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 shadow-lg">
+        <div className="flex items-center gap-4 border-b border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-6 sm:p-7">
+          <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-emerald-600 text-white shadow-md shadow-emerald-600/20">
+            <CheckCircle2 size={24} />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-emerald-950">Invoice Created Successfully</h1>
-            <p className="text-sm text-emerald-800">The invoice has been saved in PostgreSQL and submitted to 3-Way Matching.</p>
-          </div>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2 rounded-xl bg-white p-6 border border-emerald-100 text-sm">
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase">Invoice Number</span>
-            <p className="mt-0.5 font-bold text-slate-900">{createdInvoiceSuccessData.invoiceNumber || "INV-2026-000001"}</p>
-          </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase">Purchase Order</span>
-            <p className="mt-0.5 font-bold text-purple-800">{createdInvoiceSuccessData.poNumber || selectedPurchaseOrder?.poNumber || "PO"}</p>
-          </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase">Vendor Name</span>
-            <p className="mt-0.5 font-bold text-slate-900">{createdInvoiceSuccessData.vendorName || selectedPurchaseOrder?.vendorName || "Vendor"}</p>
-          </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase">Workflow Status</span>
-            <p className="mt-0.5 inline-flex items-center rounded-full bg-blue-100 px-3 py-0.5 text-xs font-bold text-blue-800">
-              {createdInvoiceSuccessData.status || "Created"}
+            <h1 className="text-xl font-extrabold text-emerald-950 dark:text-emerald-200 font-heading">
+              Invoice Created Successfully
+            </h1>
+            <p className="mt-0.5 text-sm text-emerald-800 dark:text-emerald-300/90">
+              The invoice has been saved in PostgreSQL and submitted to 3-Way Matching.
             </p>
           </div>
         </div>
 
-        {!isUuid ? (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs font-semibold text-amber-900">
-            Invoice created successfully, but we could not open the Invoice Details page.
+        <div className="space-y-6 p-6 sm:p-7">
+          <div className="grid gap-4 sm:grid-cols-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-5 text-sm">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Invoice Number
+              </span>
+              <p className="mt-1 font-mono font-bold text-slate-900 dark:text-slate-100">
+                {createdInvoiceSuccessData.invoiceNumber || "INV-2026-000001"}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Purchase Order
+              </span>
+              <p className="mt-1 font-mono font-bold text-blue-700 dark:text-blue-400">
+                {createdInvoiceSuccessData.poNumber || selectedPurchaseOrder?.poNumber || "PO"}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Vendor Name
+              </span>
+              <p className="mt-1 font-bold text-slate-900 dark:text-slate-100">
+                {createdInvoiceSuccessData.vendorName || selectedPurchaseOrder?.vendorName || "Vendor"}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Workflow Status
+              </span>
+              <p className="mt-1 inline-flex items-center rounded-full border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-3 py-0.5 text-xs font-bold text-blue-700 dark:text-blue-300">
+                {createdInvoiceSuccessData.status || "Created"}
+              </p>
+            </div>
           </div>
-        ) : null}
 
-        <div className="flex flex-wrap items-center gap-4 pt-2">
-          {isUuid ? (
+          {!isUuid ? (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 text-xs font-semibold text-amber-900 dark:text-amber-300">
+              Invoice created successfully, but we could not open the Invoice Details page.
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {isUuid ? (
+              <Link
+                to={`/invoices/${createdId}`}
+                className="inline-flex h-11 items-center justify-center rounded-xl bg-blue-600 px-6 text-sm font-semibold text-white transition hover:bg-blue-700 shadow-sm"
+              >
+                View Invoice Details
+              </Link>
+            ) : (
+              <Link
+                to="/invoices"
+                className="inline-flex h-11 items-center justify-center rounded-xl bg-blue-600 px-6 text-sm font-semibold text-white transition hover:bg-blue-700 shadow-sm"
+              >
+                View Invoice
+              </Link>
+            )}
             <Link
-              to={`/invoices/${createdId}`}
-              className="rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 shadow-sm"
+              to="/three-way-matching"
+              className="inline-flex h-11 items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-6 text-sm font-semibold text-slate-800 dark:text-slate-100 transition hover:bg-slate-50 dark:hover:bg-slate-700 shadow-2xs"
             >
-              View Invoice Details
+              Go to 3-Way Matching
             </Link>
-          ) : (
             <Link
               to="/invoices"
-              className="rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 shadow-sm"
+              className="inline-flex h-11 items-center justify-center rounded-xl px-4 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition sm:ml-auto"
             >
-              View Invoice
+              Back to Invoice History
             </Link>
-          )}
-          <Link
-            to="/three-way-matching"
-            className="rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 shadow-sm"
-          >
-            Go to 3-Way Matching
-          </Link>
-          <Link
-            to="/invoices"
-            className="rounded-xl text-sm font-semibold text-slate-600 hover:text-slate-900 transition ml-auto"
-          >
-            Back to Invoice History
-          </Link>
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Link
-            to={isEditMode ? "/invoices" : "/invoices/new"}
-            className="rounded-lg p-2 transition hover:bg-slate-100 dark:hover:bg-slate-900"
-            title={isEditMode ? "Back to Invoices" : "Back to Creation Options"}
-          >
-            <ArrowLeft size={20} className="text-slate-600 dark:text-slate-400" />
-          </Link>
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold text-slate-950 dark:text-slate-100">
-                {isEditMode
-                  ? "Edit Draft Invoice"
-                  : isOcrRoute
-                    ? "Create Invoice — Upload Invoice PDF"
-                    : "Create Invoice — Manual Entry"}
-              </h1>
-              <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${isOcrRoute ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>
-                {isOcrRoute ? <ScanLine size={12} /> : <FileText size={12} />}
-                {isOcrRoute ? "Upload Invoice PDF" : "Manual Entry"}
-              </span>
+    <div className="mx-auto max-w-7xl space-y-6 pb-10">
+      {/* Header Banner */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm dark:shadow-slate-950/40">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#1E3A5F]/10 dark:bg-blue-950/60 text-[#1E3A5F] dark:text-blue-400 border border-[#1E3A5F]/15 dark:border-blue-800/60">
+              {isOcrRoute ? <ScanLine className="h-5 w-5" /> : <Receipt className="h-5 w-5" />}
             </div>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              {isEditMode && editingInvoiceStatus
-                ? `Editing invoice (${editingInvoiceStatus}) — update details, save draft, or submit for verification.`
-                : isOcrRoute
-                  ? "Upload a vendor invoice PDF to automatically extract fields, link Vendor/PO/GRN, and verify before submission."
-                  : "Select Vendor, approved Purchase Order, linked GRN, and review all invoice line items and GST manually."}
-            </p>
+            <div>
+              <Link
+                to={isEditMode ? "/invoices" : "/invoices/new"}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600 dark:hover:text-blue-400 transition"
+                title={isEditMode ? "Back to Invoices" : "Back to Creation Options"}
+              >
+                <ArrowLeft size={13} />
+                {isEditMode ? "Back to Invoices" : "Back to Creation Options"}
+              </Link>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100 font-heading">
+                  {isEditMode
+                    ? "Edit Draft Invoice"
+                    : isOcrRoute
+                      ? "Create Invoice — Upload Invoice PDF"
+                      : "Create Invoice — Manual Entry"}
+                </h1>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold uppercase tracking-wide ${
+                    isOcrRoute
+                      ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300"
+                      : "border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  {isOcrRoute ? <ScanLine size={12} /> : <FileText size={12} />}
+                  {isOcrRoute ? "Upload Invoice PDF" : "Manual Entry"}
+                </span>
+              </div>
+              <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                {isEditMode && editingInvoiceStatus
+                  ? `Editing invoice (${editingInvoiceStatus}) — update details, save draft, or submit for verification.`
+                  : isOcrRoute
+                    ? "Upload a vendor invoice PDF to automatically extract fields, link Vendor/PO/GRN, and verify before submission."
+                    : "Select Vendor, approved Purchase Order, linked GRN, and review all invoice line items and GST manually."}
+              </p>
+            </div>
           </div>
-        </div>
 
-        {!isEditMode && (
-          <div className="flex items-center gap-2">
-            <Link
-              to="/invoices/new"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
-            >
-              <ArrowLeft size={14} />
-              Back to Creation Options
-            </Link>
-            <button
-              type="button"
-              onClick={resetCurrentDraft}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-800"
-              title="Clear unsaved fields and start fresh"
-            >
-              <RotateCcw size={13} />
-              Reset
-            </button>
-          </div>
-        )}
+          {!isEditMode && (
+            <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
+              <Link
+                to="/invoices/new"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-700/70 shadow-2xs"
+              >
+                <ArrowLeft size={14} />
+                Back to Creation Options
+              </Link>
+              <button
+                type="button"
+                onClick={resetCurrentDraft}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700/70 shadow-2xs cursor-pointer"
+                title="Clear unsaved fields and start fresh"
+              >
+                <RotateCcw size={13} />
+                Reset
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="grid gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs font-semibold text-slate-600 dark:text-slate-300 md:grid-cols-4">
+      {/* Stepper */}
+      <div className="grid gap-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 text-xs font-semibold text-slate-600 dark:text-slate-300 sm:grid-cols-2 lg:grid-cols-4 shadow-sm">
         {(isOcrRoute
           ? ["Upload Invoice PDF", "Auto-Extract", "Verify & Edit", "Submit"]
           : ["Vendor, PO & GRN", "Invoice Details", "Items & GST", "Submit"]
-        ).map((step, index) => (
-          <div key={step} className={`rounded-lg px-3 py-2 ${index === 0 || selectedPurchaseOrder || ocrResultData ? "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300" : "bg-slate-50 dark:bg-slate-800/60"}`}>
-            Step {index + 1}: {step}
-          </div>
-        ))}
+        ).map((step, index) => {
+          const isHighlighted = isOcrRoute
+            ? index === 0 ||
+              (index === 1 &&
+                (ocrProcessing ||
+                  Boolean(ocrResultData) ||
+                  ["UPLOADING", "PARSING", "EXTRACTING", "MATCHING_VENDOR", "MATCHING_PO", "COMPLETED", "PARTIAL_SUCCESS"].includes(ocrStep))) ||
+              (index === 2 &&
+                (Boolean(ocrResultData) || Boolean(selectedPurchaseOrder) || invoiceDraftItems.length > 0)) ||
+              (index === 3 &&
+                !ocrProcessing &&
+                Boolean(selectedPurchaseOrder) &&
+                (Boolean(ocrResultData) || Boolean(formData.ocrDocumentId)))
+            : index === 0 || Boolean(selectedPurchaseOrder) || Boolean(ocrResultData);
+          return (
+            <div
+              key={step}
+              className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 transition ${
+                isHighlighted
+                  ? "border-blue-200/80 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300"
+                  : "border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400"
+              }`}
+            >
+              <span
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                  isHighlighted
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {index + 1}
+              </span>
+              <span className="truncate">Step {index + 1}: {step}</span>
+            </div>
+          );
+        })}
       </div>
 
       {validationErrors.length > 0 ? (
         <section
           ref={validationPanelRef}
           tabIndex={-1}
-          className="rounded-xl border border-red-200 bg-red-50 p-5 outline-none"
+          className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/90 dark:bg-red-950/30 p-5 outline-none shadow-sm"
         >
-          <h2 className="text-base font-bold text-red-800">Cannot create Invoice.</h2>
-          <p className="mt-1 text-sm text-red-700">Please complete the following fields:</p>
-          <div className="mt-4 grid gap-2 md:grid-cols-2">
-            {validationErrors.map((error) => (
-              <button
-                key={`${error.field}-${error.message}`}
-                type="button"
-                onClick={() => focusValidationTarget(error.field)}
-                className="rounded-lg border border-red-200 bg-white px-3 py-2 text-left text-sm font-semibold text-red-700 transition hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-300"
-              >
-                {error.label}: <span className="font-medium">{error.message}</span>
-              </button>
-            ))}
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+            <div className="flex-1 min-w-0">
+              <h2 className="text-base font-bold text-red-900 dark:text-red-200">Cannot create Invoice.</h2>
+              <p className="mt-1 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                Please complete or fix the following highlighted fields:
+              </p>
+              <div className="mt-3 grid gap-2 md:grid-cols-2">
+                {validationErrors.map((error) => (
+                  <button
+                    key={`${error.field}-${error.message}`}
+                    type="button"
+                    onClick={() => focusValidationTarget(error.field)}
+                    className="rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold text-red-700 dark:text-red-300 transition hover:bg-red-100/70 dark:hover:bg-red-950/50 focus:outline-none focus:ring-2 focus:ring-red-400 cursor-pointer"
+                  >
+                    {error.label}: <span className="font-medium">{error.message}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
       ) : null}
 
       {creationError?.reasons?.length ? (
-        <section className="rounded-xl border border-red-200 bg-red-50 p-5 text-red-900">
-          <h2 className="text-base font-bold">{creationError.title || "Unable to create invoice."}</h2>
-          <p className="mt-2 text-sm font-semibold">Reason:</p>
-          <ul className="mt-2 space-y-1 text-sm">
-            {creationError.reasons.map((reason) => (
-              <li key={reason} className="rounded-lg border border-red-100 bg-white px-3 py-2">
-                {reason}
-              </li>
-            ))}
-          </ul>
+        <section className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/90 dark:bg-red-950/30 p-5 text-red-900 dark:text-red-200 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+            <div className="flex-1 min-w-0">
+              <h2 className="text-base font-bold">{creationError.title || "Unable to create invoice."}</h2>
+              <p className="mt-1.5 text-xs font-bold uppercase tracking-wider text-red-700 dark:text-red-300">
+                Reason:
+              </p>
+              <ul className="mt-2 space-y-1.5 text-xs sm:text-sm">
+                {creationError.reasons.map((reason) => (
+                  <li
+                    key={reason}
+                    className="rounded-xl border border-red-200/80 dark:border-red-900/50 bg-white dark:bg-slate-900 px-3.5 py-2 font-medium"
+                  >
+                    {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
         </section>
       ) : null}
 
-      <form onSubmit={handleSubmit} noValidate className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="space-y-6">
+      <form onSubmit={handleSubmit} noValidate className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_356px]">
+        <div className="space-y-6 min-w-0">
           {isOcrRoute ? (
-          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-950 dark:text-slate-100">Upload Invoice PDF</h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Drag and drop your vendor invoice PDF or browse files. Details will be extracted automatically and remain fully editable below.
-                </p>
-              </div>
-              {ocrResultData?.ocrConfidence !== undefined && (
-                <span className="rounded-full bg-blue-600 px-3 py-1 text-xs font-bold text-white">
-                  {ocrResultData.ocrConfidence}% OCR Confidence
-                </span>
-              )}
-            </div>
-            <div className="space-y-4">
-              <div
-                ref={invoiceAttachmentRef}
-                role="button"
-                tabIndex={0}
-                onClick={() => ocrFileInputRef.current?.click()}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ocrFileInputRef.current?.click(); } }}
-                onDragEnter={handleDragEnterInvoiceFile}
-                onDragOver={handleDragOverInvoiceFile}
-                onDragLeave={handleDragLeaveInvoiceFile}
-                onDrop={handleDropInvoiceFile}
-                className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition ${isDraggingFile ? "border-blue-500 bg-blue-50/90 dark:bg-blue-950/40" : errorsByField.invoiceAttachment ? "border-red-400 bg-red-50/40" : "border-slate-300 bg-slate-50/80 hover:border-blue-400 hover:bg-blue-50/60 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-blue-500"}`}
-              >
-                <FileUp size={26} className="text-blue-600 dark:text-blue-400" />
-                <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                  {formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName || "Drag and drop invoice PDF here, or click to Browse Files"}
-                </div>
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Supported formats: PDF, PNG, JPG, JPEG, TIFF (max 20 MB) • Original PDF is preserved on submission
-                </span>
+            <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+              <FormSectionHeader
+                icon={ScanLine}
+                title="Upload Invoice PDF"
+                subtitle="Drag and drop your vendor invoice PDF or browse files. Details extract automatically and remain editable below."
+                badge={
+                  ocrResultData?.ocrConfidence !== undefined ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1 text-xs font-bold text-white shadow-2xs">
+                      {ocrResultData.ocrConfidence}% OCR Confidence
+                    </span>
+                  ) : null
+                }
+              />
+
+              <div className="p-5 sm:p-6 space-y-4">
                 <input
                   ref={ocrFileInputRef}
                   type="file"
-                  accept="application/pdf,image/png,image/jpeg,image/tiff"
+                  accept={INVOICE_PDF_ACCEPT}
                   className="sr-only"
-                  onClick={(e) => e.stopPropagation()}
+                  tabIndex={-1}
                   onChange={(event) => {
                     const picked = event.target.files?.[0] || null;
                     event.target.value = "";
+                    if (!picked) return;
                     setInvoiceFile(picked, { autoExtract: true });
                   }}
                 />
-              </div>
-              <ErrorText message={errorsByField.invoiceAttachment} />
-
-              {(formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName) ? (
-                <div className="grid gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-4 text-sm md:grid-cols-3">
-                  <Field label="Uploaded Document" value={formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName} />
-                  <Field label="File Type" value={formData.invoiceFile?.type || ocrResultData?.ocrDraft?.mimeType || "application/pdf"} />
-                  <Field label="File Size" value={formatFileSize(formData.invoiceFile?.size || ocrResultData?.ocrDraft?.fileSize || 0)} />
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center gap-2">
-                {formData.invoiceFile && (
-                  <button
-                    type="button"
-                    onClick={() => processSelectedInvoiceFile(formData.invoiceFile)}
-                    disabled={ocrProcessing}
-                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    <ScanLine size={14} />
-                    {ocrProcessing ? "Extracting Invoice Details..." : "Extract / Re-extract Details"}
-                  </button>
-                )}
-                {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
-                  <button type="button" onClick={previewInvoiceFile} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50">
-                    <Eye size={14} /> Preview Original PDF
-                  </button>
-                )}
-                {formData.invoiceFile && (
-                  <button type="button" onClick={downloadInvoiceFile} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50">
-                    <Download size={14} /> Download
-                  </button>
-                )}
-                {formData.invoiceFile ? (
-                  <button type="button" onClick={() => setInvoiceFile(null)} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
-                    <Trash2 size={14} /> Remove File
-                  </button>
-                ) : null}
-              </div>
-
-              {ocrProcessing ? (
-                <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-700">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
-                  <span className="flex-1">Extracting text &amp; matching Vendor, Purchase Order and GRN...</span>
-                  <span>{ocrJobProgress}%</span>
-                </div>
-              ) : null}
-
-              {ocrNotice ? (
-                <p className={`rounded-lg border px-3 py-2 text-xs font-semibold ${ocrResultData?.ocrStatus === "SUCCESS" || ocrStep === "COMPLETED" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : ocrStep === "FAILED" ? "border-red-200 bg-red-50 text-red-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
-                  {ocrNotice}
-                </p>
-              ) : null}
-
-              {(ocrProcessing || ocrStep !== "IDLE") && (
-                <OcrProgressStepper
-                  ocrStep={ocrStep}
-                  onRetry={formData.invoiceFile ? () => processSelectedInvoiceFile(formData.invoiceFile) : null}
-                  onContinueManual={() => navigate("/invoices/create")}
-                />
-              )}
-            </div>
-          </section>
-          ) : null}
-
-          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
-              <h2 className="text-base font-bold text-slate-950 dark:text-slate-100">Vendor &amp; Purchase Order Selection</h2>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Select an approved Vendor or search directly for an approved Purchase Order to link Vendor and Receipt Document (GRN) details.
-              </p>
-            </div>
-
-            <div className="grid gap-5 lg:grid-cols-2">
-              <div className="lg:col-span-2">
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  Vendor <span className="font-normal text-slate-400">(Select Vendor to filter approved POs, or auto-populated from PO)</span>
-                </label>
-                <select
-                  value={selectedVendorFilterId}
-                  onChange={(event) => handleVendorFilterChange(event.target.value)}
-                  disabled={loadingVendors}
-                  className={input}
-                >
-                  <option value="">All Approved Vendors</option>
-                  {vendors.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.vendorName || v.name} {v.vendorCode ? `(${v.vendorCode})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="relative lg:col-span-2" ref={dropdownRef}>
-                <RequiredLabel helper="Invoice must be linked to an approved Purchase Order.">Purchase Order</RequiredLabel>
-                <div className="relative">
-                  <input
-                    ref={purchaseOrderRef}
-                    value={search}
-                    onFocus={() => setDropdownOpen(true)}
-                    onChange={(event) => {
-                      skipNextSearchRef.current = false;
-                      setPoDetailsError(null);
-                      setSearch(event.target.value);
-                      setDropdownOpen(true);
-                      setFormData((prev) => ({ ...prev, purchaseOrderId: "" }));
-                      setSelectedPurchaseOrder(null);
-                      setInvoiceDraftItems([]);
-                      setInvoiceDraftTotals(recalculateInvoiceSummary([]));
-                    }}
-                    placeholder="Search and select PO number, vendor, vendor code, or GST"
-                    className={`${input} pr-10 ${fieldErrorClass(errorsByField.purchaseOrder)}`}
-                  />
-                  <ChevronDown className="pointer-events-none absolute right-3 top-3 text-slate-400" size={18} />
-                </div>
-                <ErrorText message={errorsByField.purchaseOrder} />
-                {dropdownOpen && (
-                  <div className="absolute z-30 mt-2 max-h-80 w-full overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl">
-                    {fetchError ? (
-                      <div className="p-4 text-sm text-red-600 font-semibold">
-                        {fetchError.message?.toLowerCase().includes("conn") || fetchError.status === 500
-                          ? "Database connection failed. Unable to fetch Purchase Orders."
-                          : "Unable to fetch Purchase Orders."}
-                      </div>
-                    ) : loadingPurchaseOrders ? (
-                      <div className="p-4 text-sm text-slate-500">Loading available purchase orders...</div>
-                    ) : purchaseOrders.length ? (
-                      purchaseOrders.map((purchaseOrder) => (
-                        <button
-                          key={purchaseOrder.id}
-                          type="button"
-                          onClick={() => selectPurchaseOrder(purchaseOrder)}
-                          className="block w-full border-b border-slate-100 dark:border-slate-800/80 px-4 py-3 text-left transition last:border-0 hover:bg-blue-50 focus:bg-blue-50 focus:outline-none"
-                        >
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-bold text-slate-950 dark:text-slate-100">{purchaseOrder.poNumber}</p>
-                              <p className="mt-1 text-xs text-slate-505 dark:text-slate-400">
-                                {purchaseOrder.vendorName || "-"} | {purchaseOrder.vendorCode || "-"}
-                              </p>
-                            </div>
-                            <div className="text-left sm:text-right">
-                              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Grand Total</p>
-                              <p className="mt-0.5 text-sm font-bold text-blue-700 dark:text-blue-400">{currency(purchaseOrder.taxSummary?.grandTotal || purchaseOrder.amount)}</p>
-                              <p className="mt-1 text-xs text-slate-505 dark:text-slate-400">{formatDate(purchaseOrder.poDate || purchaseOrder.createdAt)}</p>
-                            </div>
-                          </div>
-                          <p className="mt-2 text-xs text-slate-505 dark:text-slate-400">GST: {purchaseOrder.vendorGst || "-"} | {purchaseOrder.vendorAddress || "Address not available"}</p>
-                        </button>
-                      ))
-                    ) : (
-                      <div className="p-4 text-sm text-slate-500">
-                        {search ? "No matching Purchase Orders found." : "No eligible Purchase Orders available."}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Number</label>
-                <input value={selectedPurchaseOrder?.poNumber || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Name</label>
-                <input value={displayVendor.vendorName || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor ID / Code</label>
-                <input value={displayVendor.vendorCode || selectedPurchaseOrder?.vendorId || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Department</label>
-                <input value={selectedPurchaseOrder?.department || "Not Specified"} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Date</label>
-                <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.orderDate || selectedPurchaseOrder.createdAt) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Total Amount</label>
-                <input value={selectedPurchaseOrder ? currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
-              </div>
-            </div>
-
-            {poDetailsError ? (
-              <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
-                {poDetailsError}
-              </div>
-            ) : null}
-
-            {loadingPurchaseOrderDetails ? (
-              <div className="mt-6 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm font-medium text-blue-700">
-                Loading complete purchase order details...
-              </div>
-            ) : null}
-
-            {selectedPurchaseOrder && missingVendorFields.length > 0 ? (
-              <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                <p className="font-semibold">
-                  {!selectedPurchaseOrder.vendorId && !displayVendor.vendorName
-                    ? "Vendor details are not linked to this Purchase Order."
-                    : `Some vendor information is unavailable for this Purchase Order (${missingVendorFields.join(", ")}).`}
-                </p>
-              </div>
-            ) : null}
-
-            {selectedPurchaseOrder ? (
-              <div ref={vendorRef} tabIndex={-1} className="mt-6 grid gap-5 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-5 outline-none md:grid-cols-2 xl:grid-cols-4">
-                <Field label="Vendor Name" value={displayVendor.vendorName} />
-                <Field label="Vendor Code" value={displayVendor.vendorCode} />
-                <Field label="Vendor GSTIN" value={displayVendor.gst} />
-                <Field label="Vendor PAN" value={displayVendor.pan} />
-                <Field label="Vendor Email" value={displayVendor.email} />
-                <Field label="Vendor Contact Number" value={displayVendor.phone} />
-                <Field label="Contact Person" value={displayVendor.contactPerson} />
-                <Field label="Tax Type" value={displayVendor.taxType} />
-                <Field label="Bank Name" value={displayVendor.bankName} />
-                <Field label="Account Holder" value={displayVendor.accountHolder} />
-                <Field label="Account Number" value={displayVendor.accountNumber ? (String(displayVendor.accountNumber).startsWith("****") ? displayVendor.accountNumber : `**** ${String(displayVendor.accountNumber).slice(-4)}`) : null} />
-                <Field label="IFSC Code" value={displayVendor.ifsc} />
-                <Field label="Payment Terms" value={displayVendor.paymentTerms} />
-                <Field label="Currency" value={displayVendor.currency} />
-                <Field label="Delivery Challan" value={selectedPurchaseOrder.deliveryChallans?.[0]?.deliveryChallanNumber || selectedPurchaseOrder.deliveryChallans?.[0]?.delivery_challan_number || "-"} />
-                <Field label="GRN" value={selectedPurchaseOrder.grns?.[0]?.grnNumber || selectedPurchaseOrder.grns?.[0]?.grn_number || "-"} />
-                <Field label="Grand Total" value={currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount)} />
-              </div>
-            ) : null}
-            <ErrorText message={errorsByField.vendor || errorsByField.paymentTerms} />
-
-            <div className="mt-5 grid gap-5 lg:grid-cols-2">
-              {selectedPurchaseOrder || displayVendor.address ? (
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Address</label>
-                <textarea value={displayVendor.address || "Not Available"} readOnly disabled rows={3} className={`${readOnly} h-auto py-3`} />
-              </div>
-              ) : null}
-              {selectedPurchaseOrder?.billingAddress ? (
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Billing Address</label>
-                <textarea value={selectedPurchaseOrder?.billingAddress || ""} disabled rows={3} className={`${readOnly} h-auto py-3`} />
-              </div>
-              ) : null}
-              {selectedPurchaseOrder?.deliveryAddress ? (
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Delivery Address</label>
-                <textarea value={selectedPurchaseOrder?.deliveryAddress || ""} disabled rows={3} className={`${readOnly} h-auto py-3`} />
-              </div>
-              ) : null}
-              {[companyName, companyGst, companyAddress].filter(Boolean).length ? (
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Company Details</label>
-                <textarea value={[companyName, companyGst, companyAddress].filter(Boolean).join("\n")} disabled rows={3} className={`${readOnly} h-auto py-3`} />
-              </div>
-              ) : null}
-            </div>
-          </section>
-
-          {/* ── Receipt / GRN Details Section ────────────────────────────────── */}
-          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Receipt / GRN Details</h2>
-                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  Select an approved Receipt Document (GRN) linked to this Purchase Order. Quantities are mapped automatically.
-                </p>
-              </div>
-              {selectedGrn && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 size={13} /> {selectedGrn.grnNumber} ({selectedGrn.grnStatus || selectedGrn.status || "APPROVED"})
-                </span>
-              )}
-            </div>
-
-            {!selectedPurchaseOrder ? (
-              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4 text-sm text-slate-500">
-                Select an approved Purchase Order above to load its linked Receipt Documents (GRN).
-              </div>
-            ) : (
-              <div className="space-y-5">
-                <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    Linked Receipt Document / GRN
-                  </label>
-                  <select
-                    name="grnId"
-                    value={selectedGrn?.id || formData.grnId || ""}
-                    onChange={(event) => handleGrnChange(event.target.value)}
-                    disabled={!eligibleGrns.length}
-                    className={input}
-                  >
-                    {!eligibleGrns.length ? (
-                      <option value="">No approved Receipt Documents found for this PO</option>
-                    ) : (
-                      eligibleGrns.map((grn) => (
-                        <option key={grn.id} value={grn.id}>
-                          {grn.grnNumber} — Accepted: {grn.totalAcceptedQuantity ?? 0} / Ordered: {grn.totalOrderedQuantity ?? 0} ({grn.grnStatus || grn.status})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-
-                {selectedGrn ? (
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <Field label="GRN Number" value={selectedGrn.grnNumber} />
-                    <Field label="Receipt Date" value={formatDate(selectedGrn.receiptDate || selectedGrn.grnDate)} />
-                    <Field label="Ordered Quantity" value={String(selectedGrn.totalOrderedQuantity ?? 0)} />
-                    <Field label="Received Quantity" value={String(selectedGrn.totalReceivedQuantity ?? 0)} />
-                    <Field label="Accepted Quantity" value={String(selectedGrn.totalAcceptedQuantity ?? 0)} />
-                    <Field label="Rejected Quantity" value={String(selectedGrn.totalRejectedQuantity ?? 0)} />
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
-                    No approved GRN is attached to this PO yet. You may still save a Draft, or approve the Receipt Document first so Three-Way Matching passes cleanly.
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40">
-            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
-              <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Invoice Information</h2>
-            </div>
-            <div className="grid gap-5 md:grid-cols-2">
-              <div>
-                <RequiredLabel>Invoice Number</RequiredLabel>
-                <input
-                  ref={invoiceNumberRef}
-                  name="invoiceNumber"
-                  type="text"
-                  placeholder="e.g. INV-2026-008502"
-                  value={formData.invoiceNumber}
-                  onChange={(event) => setFormData((prev) => ({ ...prev, invoiceNumber: event.target.value }))}
-                  className={`${input} ${fieldErrorClass(errorsByField.invoiceNumber)}`}
-                />
-                <ErrorText message={errorsByField.invoiceNumber} />
-              </div>
-              <div>
-                <RequiredLabel>Invoice Category</RequiredLabel>
-                <select value={formData.invoiceCategory} onChange={(event) => setFormData((prev) => ({ ...prev, invoiceCategory: event.target.value }))} className={`${input} ${fieldErrorClass(errorsByField.invoiceCategory)}`}>
-                  {INVOICE_CATEGORIES.map((category) => (
-                    <option key={category.value} value={category.value}>{category.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Receipt Date</label>
-                <DateInput name="receiptDate" value={formData.receiptDate} onChange={(nextValue) => setFormData((prev) => ({ ...prev, receiptDate: nextValue }))} className="w-full" ariaLabel="Receipt date" />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Priority</label>
-                <select value={formData.priority} onChange={(event) => setFormData((prev) => ({ ...prev, priority: event.target.value }))} className={input}>
-                  <option value="STANDARD">Standard</option>
-                  <option value="HIGH">High</option>
-                  <option value="URGENT">Urgent</option>
-                </select>
-              </div>
-              <div>
-                <RequiredLabel>Invoice Date</RequiredLabel>
-                <DateInput ref={invoiceDateRef} name="invoiceDate" value={formData.invoiceDate} onChange={(nextValue) => setFormData((prev) => ({ ...prev, invoiceDate: nextValue }))} invalid={!!errorsByField.invoiceDate} ariaLabel="Invoice date" />
-                <ErrorText message={errorsByField.invoiceDate} />
-              </div>
-              <div>
-                <RequiredLabel>Invoice Due Date</RequiredLabel>
-                <DateInput ref={dueDateRef} name="dueDate" value={formData.dueDate} onChange={(nextValue) => setFormData((prev) => ({ ...prev, dueDate: nextValue }))} invalid={!!errorsByField.dueDate} ariaLabel="Invoice due date" />
-                <ErrorText message={errorsByField.dueDate} />
-              </div>
-              {!isOcrRoute ? (
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Supporting Document <span className="font-medium text-slate-400">(Optional Invoice PDF)</span></label>
                 <div
                   ref={invoiceAttachmentRef}
                   role="button"
                   tabIndex={0}
-                  onClick={() => manualFileInputRef.current?.click()}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); manualFileInputRef.current?.click(); } }}
+                  onClick={openOcrFilePicker}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openOcrFilePicker();
+                    }
+                  }}
                   onDragEnter={handleDragEnterInvoiceFile}
                   onDragOver={handleDragOverInvoiceFile}
                   onDragLeave={handleDragLeaveInvoiceFile}
                   onDrop={handleDropInvoiceFile}
-                  data-testid="manual-pdf-dropzone"
-                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-dashed p-4 transition ${isDraggingFile ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : errorsByField.invoiceAttachment || manualFileStatus.state === "error" ? "border-red-400 bg-red-50/40" : "border-slate-300 bg-slate-50 hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-950/50"}`}
+                  data-testid="ocr-pdf-dropzone"
+                  className={`flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed p-7 text-center transition-all ${
+                    isDraggingFile
+                      ? "border-blue-500 bg-blue-50/90 dark:bg-blue-950/40 ring-4 ring-blue-500/10"
+                      : errorsByField.invoiceAttachment
+                        ? "border-red-400 bg-red-50/40 dark:bg-red-950/20"
+                        : "border-slate-300 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/50 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-blue-500"
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Upload size={20} className="shrink-0 text-blue-600" />
-                    <span className="truncate text-sm font-medium text-slate-700 dark:text-slate-200">
-                      {formData.invoiceFile?.name || "Drag & drop or click to upload supporting PDF, PNG, JPG, or JPEG invoice file"}
-                    </span>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200/80 dark:border-blue-800/60">
+                    <FileUp size={24} />
                   </div>
-                  <span className="shrink-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Browse File
-                  </span>
-                  <input
-                    ref={manualFileInputRef}
-                    type="file"
-                    accept="application/pdf,image/png,image/jpeg,image/tiff"
-                    className="sr-only"
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(event) => {
-                      const picked = event.target.files?.[0] || null;
-                      event.target.value = "";
-                      setInvoiceFile(picked, { autoExtract: false });
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      {formData.invoiceFile?.name ||
+                        ocrResultData?.ocrDraft?.sourceFileName ||
+                        "Drag and drop invoice PDF here, or click to Browse Files"}
+                    </p>
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Supported format: PDF only (max 20 MB) &bull; Original PDF is preserved on submission
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="ocr-upload-document-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openOcrFilePicker();
                     }}
-                  />
+                    disabled={ocrProcessing}
+                    className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                  >
+                    <Upload size={14} />
+                    Upload Document
+                  </button>
                 </div>
                 <ErrorText message={errorsByField.invoiceAttachment} />
-                {manualFileStatus.state === "ready" && formData.invoiceFile ? (
-                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800">
-                    <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
-                    <span className="flex-1">{manualFileStatus.message}</span>
-                    <span>{manualFileStatus.progress}%</span>
+
+                {formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName ? (
+                  <div className="grid gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 text-sm md:grid-cols-2 xl:grid-cols-4">
+                    <Field
+                      label="Uploaded Document"
+                      value={formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName}
+                    />
+                    <Field
+                      label="File Type"
+                      value={formData.invoiceFile?.type || ocrResultData?.ocrDraft?.mimeType || "application/pdf"}
+                      mono
+                    />
+                    <Field
+                      label="File Size"
+                      value={formatInvoiceFileSize(formData.invoiceFile?.size || ocrResultData?.ocrDraft?.fileSize || 0)}
+                      mono
+                    />
+                    <Field
+                      label="Upload Status"
+                      value={
+                        ocrStep === "UPLOADING"
+                          ? "Uploading..."
+                          : ["PARSING", "EXTRACTING", "MATCHING_VENDOR", "MATCHING_PO"].includes(ocrStep)
+                            ? "Extracting Details..."
+                            : ocrStep === "COMPLETED"
+                              ? "Uploaded & Extracted"
+                              : ocrStep === "PARTIAL_SUCCESS"
+                                ? "Uploaded (Partial Extraction)"
+                                : ocrStep === "FAILED" || ocrStep === "INVALID_FILE"
+                                  ? "Upload Failed"
+                                  : formData.invoiceFile
+                                    ? "Selected"
+                                    : "Uploaded"
+                      }
+                    />
                   </div>
                 ) : null}
-                {formData.invoiceFile ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-medium text-slate-500">{formatFileSize(formData.invoiceFile.size)}</span>
-                    <button type="button" onClick={previewInvoiceFile} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                      <Eye size={14} /> Preview
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {formData.invoiceFile && (
+                    <button
+                      type="button"
+                      onClick={() => processSelectedInvoiceFile(formData.invoiceFile)}
+                      disabled={ocrProcessing}
+                      className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                    >
+                      {ocrProcessing ? <Loader2 size={14} className="animate-spin" /> : <ScanLine size={14} />}
+                      {ocrProcessing ? "Extracting Invoice Details..." : "Extract / Re-extract Details"}
                     </button>
-                    <button type="button" onClick={downloadInvoiceFile} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                      <Download size={14} /> Download
+                  )}
+                  {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
+                    <button
+                      type="button"
+                      onClick={previewInvoiceFile}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                    >
+                      <Eye size={14} className="text-blue-600 dark:text-blue-400" />
+                      Preview Original PDF
                     </button>
-                    <button type="button" onClick={() => setInvoiceFile(null, { autoExtract: false })} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
-                      <Trash2 size={14} /> Remove
+                  )}
+                  {formData.invoiceFile && (
+                    <button
+                      type="button"
+                      onClick={downloadInvoiceFile}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                    >
+                      <Download size={14} />
+                      Download
                     </button>
+                  )}
+                  {(formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName) ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="ocr-replace-file-btn"
+                        onClick={openOcrFilePicker}
+                        disabled={ocrProcessing}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 transition cursor-pointer shadow-2xs"
+                      >
+                        <Upload size={14} className="text-blue-600 dark:text-blue-400" />
+                        Replace File
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="ocr-remove-file-btn"
+                        onClick={() => setInvoiceFile(null)}
+                        disabled={ocrProcessing}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/20 px-3.5 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-100/70 dark:hover:bg-red-950/40 disabled:cursor-not-allowed disabled:opacity-60 transition cursor-pointer shadow-2xs"
+                      >
+                        <Trash2 size={14} />
+                        Remove File
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+
+                {ocrProcessing ? (
+                  <div className="flex items-center gap-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 px-4 py-3 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                    <Loader2 size={16} className="animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span className="flex-1">Extracting text &amp; matching Vendor, Purchase Order and GRN...</span>
+                    <span className="tabular-nums font-bold">{ocrJobProgress}%</span>
                   </div>
                 ) : null}
-              </div>
-              ) : (formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName) ? (
-              <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs text-emerald-900">
-                <span>
-                  Original Uploaded Invoice PDF preserved: <strong>{formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName}</strong>
-                </span>
-                {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
-                  <button
-                    type="button"
-                    onClick={previewInvoiceFile}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+
+                {ocrNotice ? (
+                  <p
+                    className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+                      ocrResultData?.ocrStatus === "SUCCESS" || ocrStep === "COMPLETED"
+                        ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300"
+                        : ocrStep === "FAILED"
+                          ? "border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-300"
+                          : "border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300"
+                    }`}
                   >
-                    <Eye size={13} /> Preview Original PDF
-                  </button>
+                    {ocrNotice}
+                  </p>
+                ) : null}
+
+                {(ocrProcessing || ocrStep !== "IDLE") && (
+                  <OcrProgressStepper
+                    ocrStep={ocrStep}
+                    onRetry={formData.invoiceFile ? () => processSelectedInvoiceFile(formData.invoiceFile) : null}
+                    onUploadAnother={openOcrFilePicker}
+                    onContinueManual={() => navigate("/invoices/create")}
+                  />
                 )}
               </div>
-              ) : null}
+            </section>
+          ) : null}
 
-              <div className="md:col-span-2">
-
-
-                {isOcrRoute && ocrResultData?.extractedData ? (
-                  <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/50 p-4 text-xs space-y-4">
-                    <div className="flex items-center justify-between border-b border-blue-200 pb-2">
-                      <span className="font-bold uppercase tracking-wider text-blue-900">OCR Extracted Information (Raw Document Text)</span>
-                      <span className="rounded-full bg-blue-600 px-2.5 py-0.5 font-bold text-white">
-                        {ocrResultData.ocrConfidence}% Confidence
-                      </span>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
-                      <div><span className="text-slate-500">PO Number:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.references?.poNumber || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">PO Date:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.header?.poDate || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Vendor Name:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.vendor?.vendorName || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Vendor Code:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.vendor?.vendorCode || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Vendor GSTIN:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.vendor?.gstin || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Vendor PAN:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.vendor?.pan || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Currency:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.header?.currency || "INR"}</strong></div>
-                      <div><span className="text-slate-500">Payment Terms:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.header?.paymentTerms || "Net 30"}</strong></div>
-                      <div><span className="text-slate-500">Expected Delivery:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.header?.expectedDeliveryDate || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Bank Account:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.bank?.accountNumber || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">IFSC Code:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.bank?.ifscCode || "Not Detected"}</strong></div>
-                      <div><span className="text-slate-500">Extracted Total:</span> <strong className="text-slate-900 block">{ocrResultData.extractedData.totals?.grandTotal ? currency(ocrResultData.extractedData.totals.grandTotal) : "Not Detected"}</strong></div>
-                    </div>
-
-                    {ocrResultData.extractedData.vendor?.address ? (
-                      <div className="border-t border-blue-100 pt-2">
-                        <span className="text-slate-500">Vendor Address:</span> <span className="text-slate-800 font-medium">{ocrResultData.extractedData.vendor.address}</span>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {/* DB Match Found vs Not Found State */}
-                {isOcrRoute && ocrResultData?.extractedData && selectedPurchaseOrder ? (
-                  <div className="mt-4 rounded-xl border border-purple-200 bg-purple-50/60 p-4 text-xs space-y-3">
-                    <div className="flex items-center justify-between border-b border-purple-200 pb-2">
-                      <span className="font-bold uppercase tracking-wider text-purple-900">
-                        PostgreSQL Database Record (Source of Truth)
-                      </span>
-                      <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 font-bold text-white">
-                        ✓ PO Match Found
-                      </span>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-                      <div><span className="text-slate-500">PO Number:</span> <strong className="text-purple-900 block font-bold">{selectedPurchaseOrder.poNumber}</strong></div>
-                      <div><span className="text-slate-500">PO Date:</span> <strong className="text-slate-900 block font-semibold">{formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.createdAt)}</strong></div>
-                      <div><span className="text-slate-500">Vendor:</span> <strong className="text-slate-900 block font-semibold">{selectedPurchaseOrder.vendorName || selectedPurchaseOrder.vendor}</strong></div>
-                      <div><span className="text-slate-500">Vendor Code:</span> <strong className="text-slate-900 block font-semibold">{selectedPurchaseOrder.vendorCode || "N/A"}</strong></div>
-                      <div><span className="text-slate-500">PO Amount:</span> <strong className="text-blue-700 block font-bold">{currency(selectedPurchaseOrder.taxSummary?.grandTotal || selectedPurchaseOrder.amount)}</strong></div>
-                      <div><span className="text-slate-500">PO Items:</span> <strong className="text-slate-900 block font-semibold">{selectedPurchaseOrder.items?.length || 0} Line Items</strong></div>
-                      <div><span className="text-slate-500">PO Status:</span> <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800 text-[10px] uppercase">{selectedPurchaseOrder.status || "APPROVED"}</span></div>
-                    </div>
-                  </div>
-                ) : isOcrRoute && ocrResultData?.extractedData && !selectedPurchaseOrder && !loadingPurchaseOrderDetails ? (
-                  <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs space-y-3 shadow-sm">
-                    <div className="flex items-center gap-2 text-amber-900 font-bold border-b border-amber-200 pb-2">
-                      <span className="rounded-full bg-amber-500 text-white h-5 w-5 flex items-center justify-center font-extrabold text-xs">!</span>
-                      Purchase Order {ocrResultData.extractedData.references?.poNumber ? `"${ocrResultData.extractedData.references.poNumber}"` : ""} was not found in the system.
-                    </div>
-                    <p className="text-amber-800 font-medium leading-relaxed">
-                      The document text was extracted, but no matching Purchase Order record exists in PostgreSQL. Choose an action below:
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          purchaseOrderRef.current?.focus();
-                          setDropdownOpen(true);
-                        }}
-                        className="rounded-lg bg-blue-600 px-3 py-2 font-semibold text-white hover:bg-blue-700 transition shadow-sm"
-                      >
-                        Search Existing PO
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDropdownOpen(true);
-                          dropdownRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-                        }}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-50 transition shadow-sm"
-                      >
-                        Select PO Manually
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate("/purchase-orders/create")}
-                        className="rounded-lg border border-purple-300 bg-purple-50 px-3 py-2 font-semibold text-purple-800 hover:bg-purple-100 transition shadow-sm"
-                      >
-                        Create PO First
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInvoiceFile(null)}
-                        className="rounded-lg border border-red-200 bg-white px-3 py-2 font-semibold text-red-700 hover:bg-red-50 transition shadow-sm"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Payment Terms</label>
-                <input
-                  type="text"
-                  name="paymentTerms"
-                  placeholder="e.g. Net 30, Immediate"
-                  value={formData.paymentTerms}
-                  onChange={(event) => setFormData((prev) => ({ ...prev, paymentTerms: event.target.value }))}
-                  className={input}
-                />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Invoice Description</label>
-                <input
-                  type="text"
-                  name="description"
-                  placeholder="Short summary of billed goods/services"
-                  value={formData.description}
-                  onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))}
-                  className={input}
-                />
-              </div>
-              {existingAttachmentName && !formData.invoiceFile && isEditMode ? (
-                <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs text-blue-900">
-                  <span>
-                    Existing uploaded attachment: <strong>{existingAttachmentName}</strong>
+          {/* Vendor & Purchase Order Selection */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+            <FormSectionHeader
+              icon={Building2}
+              title="Vendor & Purchase Order Selection"
+              subtitle="Select an approved Vendor or search directly for an approved Purchase Order to link Vendor and Receipt Document (GRN) details."
+              badge={
+                selectedPurchaseOrder ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-3 py-1 text-xs font-bold font-mono text-blue-700 dark:text-blue-300">
+                    <CheckCircle2 size={13} />
+                    {selectedPurchaseOrder.poNumber}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => downloadUploadedAttachment(editInvoiceId, existingAttachmentName, true)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white border border-blue-300 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100"
+                ) : null
+              }
+            />
+
+            <div className="p-5 sm:p-6">
+              <div className="grid gap-5 lg:grid-cols-2">
+                <div className="lg:col-span-2">
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Vendor{" "}
+                    <span className="font-normal text-xs text-slate-400 dark:text-slate-500">
+                      (Select Vendor to filter approved POs, or auto-populated from PO)
+                    </span>
+                  </label>
+                  <select
+                    value={selectedVendorFilterId}
+                    onChange={(event) => handleVendorFilterChange(event.target.value)}
+                    disabled={loadingVendors}
+                    className={input}
                   >
-                    <Eye size={13} /> View Uploaded PDF
-                  </button>
+                    <option value="">All Approved Vendors</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.vendorName || v.name} {v.vendorCode ? `(${v.vendorCode})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="relative lg:col-span-2" ref={dropdownRef}>
+                  <RequiredLabel helper="Invoice must be linked to an approved Purchase Order.">
+                    Purchase Order
+                  </RequiredLabel>
+                  <div className="relative">
+                    <input
+                      ref={purchaseOrderRef}
+                      value={search}
+                      onFocus={() => setDropdownOpen(true)}
+                      onChange={(event) => {
+                        skipNextSearchRef.current = false;
+                        setPoDetailsError(null);
+                        setSearch(event.target.value);
+                        setDropdownOpen(true);
+                        setFormData((prev) => ({ ...prev, purchaseOrderId: "" }));
+                        setSelectedPurchaseOrder(null);
+                        setInvoiceDraftItems([]);
+                        setInvoiceDraftTotals(recalculateInvoiceSummary([]));
+                      }}
+                      placeholder="Search and select PO number, vendor, vendor code, or GST"
+                      className={`${input} pr-10 ${fieldErrorClass(errorsByField.purchaseOrder)}`}
+                    />
+                    <ChevronDown className="pointer-events-none absolute right-3.5 top-3.5 text-slate-400" size={16} />
+                  </div>
+                  <ErrorText message={errorsByField.purchaseOrder} />
+                  {dropdownOpen && (
+                    <div className="absolute z-30 mt-2 max-h-80 w-full overflow-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
+                      {fetchError ? (
+                        <div className="p-4 text-sm text-red-600 dark:text-red-400 font-semibold">
+                          {fetchError.message?.toLowerCase().includes("conn") || fetchError.status === 500
+                            ? "Database connection failed. Unable to fetch Purchase Orders."
+                            : "Unable to fetch Purchase Orders."}
+                        </div>
+                      ) : loadingPurchaseOrders ? (
+                        <div className="flex items-center gap-2 p-4 text-sm text-slate-500 dark:text-slate-400">
+                          <Loader2 size={16} className="animate-spin text-blue-600" />
+                          Loading available purchase orders...
+                        </div>
+                      ) : purchaseOrders.length ? (
+                        purchaseOrders.map((purchaseOrder) => (
+                          <button
+                            key={purchaseOrder.id}
+                            type="button"
+                            onClick={() => selectPurchaseOrder(purchaseOrder)}
+                            className="block w-full px-4 py-3.5 text-left transition hover:bg-blue-50/80 dark:hover:bg-blue-950/40 focus:bg-blue-50 dark:focus:bg-blue-950/40 focus:outline-none cursor-pointer"
+                          >
+                            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                              <div className="min-w-0">
+                                <p className="truncate font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                                  {purchaseOrder.poNumber}
+                                </p>
+                                <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                                  {purchaseOrder.vendorName || "-"} &middot;{" "}
+                                  <span className="font-mono text-slate-500 dark:text-slate-400">
+                                    {purchaseOrder.vendorCode || "-"}
+                                  </span>
+                                </p>
+                              </div>
+                              <div className="text-left sm:text-right shrink-0">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  Grand Total
+                                </p>
+                                <p className="mt-0.5 text-sm font-extrabold tabular-nums text-blue-700 dark:text-blue-400">
+                                  {currency(purchaseOrder.taxSummary?.grandTotal || purchaseOrder.amount)}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {formatDate(purchaseOrder.poDate || purchaseOrder.createdAt)}
+                                </p>
+                              </div>
+                            </div>
+                            <p className="mt-1.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                              GST: {purchaseOrder.vendorGst || "-"} &middot; {purchaseOrder.vendorAddress || "Address not available"}
+                            </p>
+                          </button>
+                        ))
+                      ) : (
+                        <div className="p-4 text-sm text-slate-500 dark:text-slate-400">
+                          {search ? "No matching Purchase Orders found." : "No eligible Purchase Orders available."}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Number</label>
+                  <input value={selectedPurchaseOrder?.poNumber || ""} readOnly disabled placeholder="Auto-populated from PO" className={`${readOnly} font-mono`} />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor Name</label>
+                  <input value={displayVendor.vendorName || ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Vendor ID / Code</label>
+                  <input value={displayVendor.vendorCode || selectedPurchaseOrder?.vendorId || ""} readOnly disabled placeholder="Auto-populated from PO" className={`${readOnly} font-mono`} />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Department</label>
+                  <input value={selectedPurchaseOrder?.department || "Not Specified"} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Date</label>
+                  <input value={selectedPurchaseOrder ? formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.orderDate || selectedPurchaseOrder.createdAt) : ""} readOnly disabled placeholder="Auto-populated from PO" className={readOnly} />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">PO Total Amount</label>
+                  <input value={selectedPurchaseOrder ? currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount) : ""} readOnly disabled placeholder="Auto-populated from PO" className={`${readOnly} tabular-nums`} />
+                </div>
+              </div>
+
+              {poDetailsError ? (
+                <div className="mt-5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 p-4 text-sm font-semibold text-red-700 dark:text-red-300">
+                  {poDetailsError}
                 </div>
               ) : null}
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">Remarks</label>
-                <textarea ref={remarksRef} value={formData.remarks} onChange={(event) => setFormData((prev) => ({ ...prev, remarks: event.target.value }))} rows={4} className={`${input} h-auto py-3 ${errorsByField.remarks ? "border-red-400 focus:border-red-500 focus:ring-red-100 dark:border-red-800" : ""}`} />
-                <ErrorText message={errorsByField.remarks} />
+
+              {loadingPurchaseOrderDetails ? (
+                <div className="mt-6 flex items-center gap-2.5 rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-sm font-medium text-blue-700 dark:text-blue-300">
+                  <Loader2 size={16} className="animate-spin shrink-0" />
+                  Loading complete purchase order details...
+                </div>
+              ) : null}
+
+              {selectedPurchaseOrder && missingVendorFields.length > 0 ? (
+                <div className="mt-6 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 text-sm text-amber-900 dark:text-amber-200">
+                  <p className="font-semibold">
+                    {!selectedPurchaseOrder.vendorId && !displayVendor.vendorName
+                      ? "Vendor details are not linked to this Purchase Order."
+                      : `Some vendor information is unavailable for this Purchase Order (${missingVendorFields.join(", ")}).`}
+                  </p>
+                </div>
+              ) : null}
+
+              {selectedPurchaseOrder ? (
+                <div
+                  ref={vendorRef}
+                  tabIndex={-1}
+                  className="mt-6 grid gap-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 sm:p-5 outline-none md:grid-cols-2 xl:grid-cols-4"
+                >
+                  <Field label="Vendor Name" value={displayVendor.vendorName} />
+                  <Field label="Vendor Code" value={displayVendor.vendorCode} mono />
+                  <Field label="Vendor GSTIN" value={displayVendor.gst} mono />
+                  <Field label="Vendor PAN" value={displayVendor.pan} mono />
+                  <Field label="Vendor Email" value={displayVendor.email} />
+                  <Field label="Vendor Contact Number" value={displayVendor.phone} mono />
+                  <Field label="Contact Person" value={displayVendor.contactPerson} />
+                  <Field label="Tax Type" value={displayVendor.taxType} />
+                  <Field label="Bank Name" value={displayVendor.bankName} />
+                  <Field label="Account Holder" value={displayVendor.accountHolder} />
+                  <Field
+                    label="Account Number"
+                    value={
+                      displayVendor.accountNumber
+                        ? String(displayVendor.accountNumber).startsWith("****")
+                          ? displayVendor.accountNumber
+                          : `**** ${String(displayVendor.accountNumber).slice(-4)}`
+                        : null
+                    }
+                    mono
+                  />
+                  <Field label="IFSC Code" value={displayVendor.ifsc} mono />
+                  <Field label="Payment Terms" value={displayVendor.paymentTerms} />
+                  <Field label="Currency" value={displayVendor.currency} />
+                  <Field
+                    label="Delivery Challan"
+                    value={
+                      selectedPurchaseOrder.deliveryChallans?.[0]?.deliveryChallanNumber ||
+                      selectedPurchaseOrder.deliveryChallans?.[0]?.delivery_challan_number ||
+                      "-"
+                    }
+                    mono
+                  />
+                  <Field
+                    label="GRN"
+                    value={
+                      selectedPurchaseOrder.grns?.[0]?.grnNumber ||
+                      selectedPurchaseOrder.grns?.[0]?.grn_number ||
+                      "-"
+                    }
+                    mono
+                  />
+                  <Field
+                    label="Grand Total"
+                    value={currency(selectedPurchaseOrder.taxSummary?.grandTotal ?? selectedPurchaseOrder.amount)}
+                  />
+                </div>
+              ) : null}
+              <ErrorText message={errorsByField.vendor || errorsByField.paymentTerms} />
+
+              <div className="mt-5 grid gap-5 lg:grid-cols-2">
+                {selectedPurchaseOrder || displayVendor.address ? (
+                  <div>
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Vendor Address
+                    </label>
+                    <textarea
+                      value={displayVendor.address || "Not Available"}
+                      readOnly
+                      disabled
+                      rows={3}
+                      className={`${readOnly} h-auto py-3`}
+                    />
+                  </div>
+                ) : null}
+                {selectedPurchaseOrder?.billingAddress ? (
+                  <div>
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Billing Address
+                    </label>
+                    <textarea
+                      value={selectedPurchaseOrder?.billingAddress || ""}
+                      disabled
+                      rows={3}
+                      className={`${readOnly} h-auto py-3`}
+                    />
+                  </div>
+                ) : null}
+                {selectedPurchaseOrder?.deliveryAddress ? (
+                  <div>
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Delivery Address
+                    </label>
+                    <textarea
+                      value={selectedPurchaseOrder?.deliveryAddress || ""}
+                      disabled
+                      rows={3}
+                      className={`${readOnly} h-auto py-3`}
+                    />
+                  </div>
+                ) : null}
+                {[companyName, companyGst, companyAddress].filter(Boolean).length ? (
+                  <div>
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Company Details
+                    </label>
+                    <textarea
+                      value={[companyName, companyGst, companyAddress].filter(Boolean).join("\n")}
+                      disabled
+                      rows={3}
+                      className={`${readOnly} h-auto py-3`}
+                    />
+                  </div>
+                ) : null}
               </div>
             </div>
           </section>
 
-          <section ref={itemsRef} tabIndex={-1} className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40 outline-none">
-            <div className="mb-5 border-b border-slate-100 dark:border-slate-800 pb-4">
-              <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Invoice Items</h2>
+          {/* Receipt / GRN Details Section */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+            <FormSectionHeader
+              icon={PackageCheck}
+              title="Receipt / GRN Details"
+              subtitle="Select an approved Receipt Document (GRN) linked to this Purchase Order. Quantities are mapped automatically."
+              badge={
+                selectedGrn ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 size={13} />
+                    <span className="font-mono">{selectedGrn.grnNumber}</span> ({selectedGrn.grnStatus || selectedGrn.status || "APPROVED"})
+                  </span>
+                ) : null
+              }
+            />
+
+            <div className="p-5 sm:p-6">
+              {!selectedPurchaseOrder ? (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-5 text-sm text-slate-500 dark:text-slate-400">
+                  Select an approved Purchase Order above to load its linked Receipt Documents (GRN).
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  <div>
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Linked Receipt Document / GRN
+                    </label>
+                    <select
+                      name="grnId"
+                      value={selectedGrn?.id || formData.grnId || ""}
+                      onChange={(event) => handleGrnChange(event.target.value)}
+                      disabled={!eligibleGrns.length}
+                      className={input}
+                    >
+                      {!eligibleGrns.length ? (
+                        <option value="">No approved Receipt Documents found for this PO</option>
+                      ) : (
+                        eligibleGrns.map((grn) => (
+                          <option key={grn.id} value={grn.id}>
+                            {grn.grnNumber} — Accepted: {grn.totalAcceptedQuantity ?? 0} / Ordered: {grn.totalOrderedQuantity ?? 0} ({grn.grnStatus || grn.status})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  {selectedGrn ? (
+                    <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <Field label="GRN Number" value={selectedGrn.grnNumber} mono />
+                      <Field label="Receipt Date" value={formatDate(selectedGrn.receiptDate || selectedGrn.grnDate)} />
+                      <Field label="Ordered Quantity" value={String(selectedGrn.totalOrderedQuantity ?? 0)} mono />
+                      <Field label="Received Quantity" value={String(selectedGrn.totalReceivedQuantity ?? 0)} mono />
+                      <Field label="Accepted Quantity" value={String(selectedGrn.totalAcceptedQuantity ?? 0)} mono />
+                      <Field label="Rejected Quantity" value={String(selectedGrn.totalRejectedQuantity ?? 0)} mono />
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+                      No approved GRN is attached to this PO yet. You may still save a Draft, or approve the Receipt Document first so Three-Way Matching passes cleanly.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-            {mismatchWarnings.length > 0 && (
-              <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 space-y-1.5">
-                <p className="font-bold flex items-center gap-1.5 text-sm">
-                  <AlertTriangle size={16} className="text-amber-600 shrink-0" />
-                  Quantity / Amount Variance Notice
-                </p>
-                <ul className="list-disc pl-5 space-y-1">
-                  {mismatchWarnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <div className="space-y-4">
-              {invoiceDraftItems.map((item, index) => (
-                <article key={`${item.poItemId || item.lineNumber || index}-${index}`} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-                  <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                      <p className="text-xs font-bold uppercase tracking-wide text-blue-600">Item {index + 1}</p>
-                      <h3 className="mt-1 text-base font-bold text-slate-950 dark:text-slate-100">{item.itemName || "-"}</h3>
-                      <p className="mt-1 text-sm text-slate-500">{item.description || "-"}</p>
-                      <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-semibold">
-                        {item.poQuantity > 0 && (
-                          <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300">
-                            PO Qty: {item.poQuantity}
+          </section>
+
+          {/* Invoice Information */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+            <FormSectionHeader
+              icon={Receipt}
+              title="Invoice Information"
+              subtitle="Invoice reference numbers, dates, commercial terms, and supporting attachment."
+            />
+
+            <div className="p-5 sm:p-6">
+              <div className="grid gap-5 md:grid-cols-2">
+                <div>
+                  <RequiredLabel>Invoice Number</RequiredLabel>
+                  <input
+                    ref={invoiceNumberRef}
+                    name="invoiceNumber"
+                    type="text"
+                    placeholder="e.g. INV-2026-008502"
+                    value={formData.invoiceNumber}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, invoiceNumber: event.target.value }))}
+                    className={`${input} font-mono ${fieldErrorClass(errorsByField.invoiceNumber)}`}
+                  />
+                  <ErrorText message={errorsByField.invoiceNumber} />
+                </div>
+                <div>
+                  <RequiredLabel>Invoice Category</RequiredLabel>
+                  <select
+                    value={formData.invoiceCategory}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, invoiceCategory: event.target.value }))}
+                    className={`${input} ${fieldErrorClass(errorsByField.invoiceCategory)}`}
+                  >
+                    {INVOICE_CATEGORIES.map((category) => (
+                      <option key={category.value} value={category.value}>
+                        {category.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Receipt Date
+                  </label>
+                  <DateInput
+                    name="receiptDate"
+                    value={formData.receiptDate}
+                    onChange={(nextValue) => setFormData((prev) => ({ ...prev, receiptDate: nextValue }))}
+                    className="w-full"
+                    ariaLabel="Receipt date"
+                  />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Priority
+                  </label>
+                  <select
+                    value={formData.priority}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, priority: event.target.value }))}
+                    className={input}
+                  >
+                    <option value="STANDARD">Standard</option>
+                    <option value="HIGH">High</option>
+                    <option value="URGENT">Urgent</option>
+                  </select>
+                </div>
+                <div>
+                  <RequiredLabel>Invoice Date</RequiredLabel>
+                  <DateInput
+                    ref={invoiceDateRef}
+                    name="invoiceDate"
+                    value={formData.invoiceDate}
+                    onChange={(nextValue) => setFormData((prev) => ({ ...prev, invoiceDate: nextValue }))}
+                    invalid={!!errorsByField.invoiceDate}
+                    ariaLabel="Invoice date"
+                  />
+                  <ErrorText message={errorsByField.invoiceDate} />
+                </div>
+                <div>
+                  <RequiredLabel>Invoice Due Date</RequiredLabel>
+                  <DateInput
+                    ref={dueDateRef}
+                    name="dueDate"
+                    value={formData.dueDate}
+                    onChange={(nextValue) => setFormData((prev) => ({ ...prev, dueDate: nextValue }))}
+                    invalid={!!errorsByField.dueDate}
+                    ariaLabel="Invoice due date"
+                  />
+                  <ErrorText message={errorsByField.dueDate} />
+                </div>
+
+                {!isOcrRoute ? (
+                  <div className="md:col-span-2">
+                    <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Supporting Document <span className="font-normal text-xs text-slate-400">(Optional Invoice PDF)</span>
+                    </label>
+                    <input
+                      ref={manualFileInputRef}
+                      type="file"
+                      accept={INVOICE_PDF_ACCEPT}
+                      className="sr-only"
+                      tabIndex={-1}
+                      onChange={(event) => {
+                        const picked = event.target.files?.[0] || null;
+                        event.target.value = "";
+                        if (!picked) return;
+                        setInvoiceFile(picked, { autoExtract: false });
+                      }}
+                    />
+                    <div
+                      ref={invoiceAttachmentRef}
+                      role="button"
+                      tabIndex={0}
+                      onClick={openManualFilePicker}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openManualFilePicker();
+                        }
+                      }}
+                      onDragEnter={handleDragEnterInvoiceFile}
+                      onDragOver={handleDragOverInvoiceFile}
+                      onDragLeave={handleDragLeaveInvoiceFile}
+                      onDrop={handleDropInvoiceFile}
+                      data-testid="manual-pdf-dropzone"
+                      className={`flex cursor-pointer flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border-2 border-dashed p-4 sm:p-5 transition ${
+                        isDraggingFile
+                          ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40 ring-4 ring-blue-500/10"
+                          : errorsByField.invoiceAttachment || manualFileStatus.state === "error"
+                            ? "border-red-400 bg-red-50/40 dark:bg-red-950/20"
+                            : "border-slate-300 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/60 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-blue-500"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+                          <Upload size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
+                            {formData.invoiceFile?.name ||
+                              "Drag & drop or click to upload supporting PDF invoice file"}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            PDF only &bull; Maximum file size: 20 MB
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="manual-upload-document-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openManualFilePicker();
+                        }}
+                        className="shrink-0 self-start sm:self-auto inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition shadow-2xs cursor-pointer"
+                      >
+                        <Upload size={14} />
+                        Upload Document
+                      </button>
+                    </div>
+                    <ErrorText message={errorsByField.invoiceAttachment} />
+                    {manualFileStatus.state === "ready" && formData.invoiceFile ? (
+                      <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                        <CheckCircle2 size={14} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="flex-1">{manualFileStatus.message}</span>
+                        <span className="tabular-nums">{manualFileStatus.progress}%</span>
+                      </div>
+                    ) : null}
+                    {formData.invoiceFile ? (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-xs font-mono font-semibold text-slate-600 dark:text-slate-300">
+                          {formatInvoiceFileSize(formData.invoiceFile.size)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={previewInvoiceFile}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                        >
+                          <Eye size={14} className="text-blue-600 dark:text-blue-400" />
+                          Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={downloadInvoiceFile}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                        >
+                          <Download size={14} />
+                          Download
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="manual-replace-file-btn"
+                          onClick={openManualFilePicker}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                        >
+                          <Upload size={14} className="text-blue-600 dark:text-blue-400" />
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="manual-remove-file-btn"
+                          onClick={() => setInvoiceFile(null, { autoExtract: false })}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/20 px-3 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-100/70 dark:hover:bg-red-950/40 transition cursor-pointer shadow-2xs"
+                        >
+                          <Trash2 size={14} />
+                          Remove
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : formData.invoiceFile || ocrResultData?.ocrDraft?.sourceFileName ? (
+                  <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
+                    <span>
+                      Original Uploaded Invoice PDF preserved:{" "}
+                      <strong>{formData.invoiceFile?.name || ocrResultData?.ocrDraft?.sourceFileName}</strong>
+                    </span>
+                    {(formData.invoiceFile || ocrResultData?.ocrDraft?.fileUrl) && (
+                      <button
+                        type="button"
+                        onClick={previewInvoiceFile}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 transition cursor-pointer"
+                      >
+                        <Eye size={13} />
+                        Preview Original PDF
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+
+                <div className="md:col-span-2">
+                  {isOcrRoute && ocrResultData?.extractedData ? (
+                    <div className="mt-2 rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 p-4 sm:p-5 text-xs space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 dark:border-blue-900/50 pb-2.5">
+                        <span className="font-bold uppercase tracking-wider text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                          <ScanLine size={14} />
+                          OCR Extracted Information (Raw Document Text)
+                        </span>
+                        <span className="rounded-full bg-blue-600 px-3 py-0.5 font-bold text-white">
+                          {ocrResultData.ocrConfidence}% Confidence
+                        </span>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Number:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.references?.poNumber || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Date:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.header?.poDate || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor Name:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.vendor?.vendorName || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor Code:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.vendor?.vendorCode || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor GSTIN:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.vendor?.gstin || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor PAN:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.vendor?.pan || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Currency:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.header?.currency || "INR"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Payment Terms:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.header?.paymentTerms || "Net 30"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Expected Delivery:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.header?.expectedDeliveryDate || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Bank Account:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.bank?.accountNumber || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">IFSC Code:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.bank?.ifscCode || "Not Detected"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Extracted Total:</span>{" "}
+                          <strong className="tabular-nums text-slate-900 dark:text-slate-100 block">
+                            {ocrResultData.extractedData.totals?.grandTotal
+                              ? currency(ocrResultData.extractedData.totals.grandTotal)
+                              : "Not Detected"}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {ocrResultData.extractedData.vendor?.address ? (
+                        <div className="border-t border-blue-200/60 dark:border-blue-900/40 pt-2.5">
+                          <span className="text-slate-500 dark:text-slate-400">Vendor Address:</span>{" "}
+                          <span className="text-slate-800 dark:text-slate-200 font-medium">
+                            {ocrResultData.extractedData.vendor.address}
                           </span>
-                        )}
-                        {selectedGrn && (
-                          <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
-                            Accepted GRN Qty: {item.acceptedQuantity ?? 0}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* DB Match Found vs Not Found State */}
+                  {isOcrRoute && ocrResultData?.extractedData && selectedPurchaseOrder ? (
+                    <div className="mt-4 rounded-2xl border border-purple-200 dark:border-purple-900/60 bg-purple-50/60 dark:bg-purple-950/20 p-4 sm:p-5 text-xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-200/70 dark:border-purple-900/50 pb-2.5">
+                        <span className="font-bold uppercase tracking-wider text-purple-900 dark:text-purple-200 flex items-center gap-1.5">
+                          <ShieldCheck size={14} />
+                          PostgreSQL Database Record (Source of Truth)
+                        </span>
+                        <span className="rounded-full bg-emerald-600 px-3 py-0.5 font-bold text-white">
+                          &check; PO Match Found
+                        </span>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Number:</span>{" "}
+                          <strong className="font-mono text-purple-900 dark:text-purple-300 block font-bold">
+                            {selectedPurchaseOrder.poNumber}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Date:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block font-semibold">
+                            {formatDate(selectedPurchaseOrder.poDate || selectedPurchaseOrder.createdAt)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block font-semibold">
+                            {selectedPurchaseOrder.vendorName || selectedPurchaseOrder.vendor}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Vendor Code:</span>{" "}
+                          <strong className="font-mono text-slate-900 dark:text-slate-100 block font-semibold">
+                            {selectedPurchaseOrder.vendorCode || "N/A"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Amount:</span>{" "}
+                          <strong className="tabular-nums text-blue-700 dark:text-blue-400 block font-bold">
+                            {currency(selectedPurchaseOrder.taxSummary?.grandTotal || selectedPurchaseOrder.amount)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Items:</span>{" "}
+                          <strong className="text-slate-900 dark:text-slate-100 block font-semibold">
+                            {selectedPurchaseOrder.items?.length || 0} Line Items
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">PO Status:</span>{" "}
+                          <span className="mt-0.5 inline-flex rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-0.5 font-bold text-emerald-800 dark:text-emerald-300 text-[10px] uppercase">
+                            {selectedPurchaseOrder.status || "APPROVED"}
                           </span>
-                        )}
-                        {toNumber(item.rejectedQuantity) > 0 && (
-                          <span className="rounded-md bg-red-50 dark:bg-red-950/40 px-2 py-0.5 text-red-700 dark:text-red-300">
-                            Rejected GRN Qty: {item.rejectedQuantity}
-                          </span>
-                        )}
+                        </div>
                       </div>
                     </div>
-                    <p className="text-lg font-bold text-blue-700 dark:text-blue-400">{currency(item.lineTotal)}</p>
-                  </div>
-                  <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-                    <ItemInput label="Item Code" value={item.itemCode} onChange={(value) => handleItemChange(index, "itemCode", value)} />
-                    <ItemInput label="Item Name" value={item.itemName} onChange={(value) => handleItemChange(index, "itemName", value)} />
-                    <ItemInput label="Description" value={item.description} onChange={(value) => handleItemChange(index, "description", value)} />
-                    <ItemInput label="Unit" value={item.unit} onChange={(value) => handleItemChange(index, "unit", value)} />
-                    <ItemInput label="Quantity" type="number" value={item.quantity} onChange={(value) => handleItemChange(index, "quantity", value)} />
-                    <ItemInput label="Unit Price" type="number" value={item.unitPrice} onChange={(value) => handleItemChange(index, "unitPrice", value)} />
-                    <ItemInput label="Taxable Amount" type="number" value={item.taxableAmount} onChange={(value) => handleItemChange(index, "taxableAmount", value)} />
-                    <ItemInput label="GST %" type="number" value={item.gstRate} onChange={(value) => handleItemChange(index, "gstRate", value)} />
-                    <ItemInput label="CGST %" type="number" value={item.cgstRate} onChange={(value) => handleItemChange(index, "cgstRate", value)} />
-                    <ItemInput label="SGST %" type="number" value={item.sgstRate} onChange={(value) => handleItemChange(index, "sgstRate", value)} />
-                    <ItemInput label="IGST %" type="number" value={item.igstRate} onChange={(value) => handleItemChange(index, "igstRate", value)} />
-                    <ItemInput label="CGST Amount" type="number" value={item.cgstAmount} onChange={(value) => handleItemChange(index, "cgstAmount", value)} />
-                    <ItemInput label="SGST Amount" type="number" value={item.sgstAmount} onChange={(value) => handleItemChange(index, "sgstAmount", value)} />
-                    <ItemInput label="IGST Amount" type="number" value={item.igstAmount} onChange={(value) => handleItemChange(index, "igstAmount", value)} />
-                    <div>
-                      <p className="mb-2 text-xs font-semibold uppercase text-slate-500">GST Amount</p>
-                      <input value={currency(item.gstAmount)} disabled className={readOnly} />
+                  ) : isOcrRoute && ocrResultData?.extractedData && !selectedPurchaseOrder && !loadingPurchaseOrderDetails ? (
+                    <div className="mt-4 rounded-2xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 sm:p-5 text-xs space-y-3 shadow-2xs">
+                      <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-bold border-b border-amber-200 dark:border-amber-800/60 pb-2">
+                        <span className="rounded-full bg-amber-500 text-white h-5 w-5 flex items-center justify-center font-extrabold text-xs">
+                          !
+                        </span>
+                        Purchase Order{" "}
+                        {ocrResultData.extractedData.references?.poNumber
+                          ? `"${ocrResultData.extractedData.references.poNumber}"`
+                          : ""}{" "}
+                        was not found in the system.
+                      </div>
+                      <p className="text-amber-800 dark:text-amber-300 font-medium leading-relaxed">
+                        The document text was extracted, but no matching Purchase Order record exists in PostgreSQL. Choose an action below:
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            purchaseOrderRef.current?.focus();
+                            setDropdownOpen(true);
+                          }}
+                          className="rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white hover:bg-blue-700 transition shadow-2xs cursor-pointer"
+                        >
+                          Search Existing PO
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDropdownOpen(true);
+                            dropdownRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                          }}
+                          className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition shadow-2xs cursor-pointer"
+                        >
+                          Select PO Manually
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate("/purchase-orders/create")}
+                          className="rounded-xl border border-purple-300 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 px-3.5 py-2 font-semibold text-purple-800 dark:text-purple-300 hover:bg-purple-100 transition shadow-2xs cursor-pointer"
+                        >
+                          Create PO First
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInvoiceFile(null)}
+                          className="rounded-xl border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 px-3.5 py-2 font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 transition shadow-2xs cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Line Total</p>
-                      <input value={currency(item.lineTotal)} disabled className={readOnly} />
-                    </div>
-                  </div>
-                </article>
-              ))}
-              {!invoiceDraftItems.length ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">
-                  Select a purchase order or run OCR extraction to load editable invoice items.
+                  ) : null}
                 </div>
-              ) : null}
-              <ErrorText message={errorsByField.items} />
+
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Payment Terms
+                  </label>
+                  <input
+                    type="text"
+                    name="paymentTerms"
+                    placeholder="e.g. Net 30, Immediate"
+                    value={formData.paymentTerms}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, paymentTerms: event.target.value }))}
+                    className={input}
+                  />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Invoice Description
+                  </label>
+                  <input
+                    type="text"
+                    name="description"
+                    placeholder="Short summary of billed goods/services"
+                    value={formData.description}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))}
+                    className={input}
+                  />
+                </div>
+
+                {existingAttachmentName && !formData.invoiceFile && isEditMode ? (
+                  <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-4 py-3 text-xs text-blue-900 dark:text-blue-200">
+                    <span>
+                      Existing uploaded attachment: <strong>{existingAttachmentName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => downloadUploadedAttachment(editInvoiceId, existingAttachmentName, true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 px-3 py-1.5 font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 transition cursor-pointer"
+                    >
+                      <Eye size={13} />
+                      View Uploaded PDF
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="md:col-span-2">
+                  <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    Remarks
+                  </label>
+                  <textarea
+                    ref={remarksRef}
+                    value={formData.remarks}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, remarks: event.target.value }))}
+                    rows={3}
+                    placeholder="Optional internal verification remarks or delivery notes..."
+                    className={`${input} h-auto py-3 ${errorsByField.remarks ? "border-red-400 focus:border-red-500 focus:ring-red-100 dark:border-red-800" : ""}`}
+                  />
+                  <ErrorText message={errorsByField.remarks} />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Invoice Items */}
+          <section
+            ref={itemsRef}
+            tabIndex={-1}
+            className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40 outline-none"
+          >
+            <FormSectionHeader
+              icon={Layers}
+              title="Invoice Items"
+              subtitle="Verify billed quantities, unit prices, and tax splits against Purchase Order & GRN acceptance."
+              badge={
+                <span className="inline-flex items-center rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                  {invoiceDraftItems.length} {invoiceDraftItems.length === 1 ? "Item" : "Items"}
+                </span>
+              }
+            />
+
+            <div className="p-5 sm:p-6">
+              {mismatchWarnings.length > 0 && (
+                <div className="mb-5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5 text-sm">
+                    <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    Quantity / Amount Variance Notice
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {mismatchWarnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="space-y-4">
+                {invoiceDraftItems.map((item, index) => (
+                  <article
+                    key={`${item.poItemId || item.lineNumber || index}-${index}`}
+                    className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 p-5 shadow-2xs"
+                  >
+                    <div className="flex flex-col gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4 sm:flex-row sm:items-start sm:justify-between">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center rounded-lg bg-blue-50 dark:bg-blue-950/60 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                            Item #{index + 1}
+                          </span>
+                          {item.itemCode && (
+                            <span className="rounded-md bg-slate-200/70 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                              {item.itemCode}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1.5 text-base font-bold text-slate-900 dark:text-slate-100">
+                          {item.itemName || "-"}
+                        </h3>
+                        <p className="mt-0.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                          {item.description || "-"}
+                        </p>
+                        <div className="mt-2.5 flex flex-wrap gap-2 text-[11px] font-semibold">
+                          {item.poQuantity > 0 && (
+                            <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-0.5 text-slate-600 dark:text-slate-300 tabular-nums">
+                              PO Qty: {item.poQuantity}
+                            </span>
+                          )}
+                          {selectedGrn && (
+                            <span className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-0.5 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              Accepted GRN Qty: {item.acceptedQuantity ?? 0}
+                            </span>
+                          )}
+                          {toNumber(item.rejectedQuantity) > 0 && (
+                            <span className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-2.5 py-0.5 text-red-700 dark:text-red-300 tabular-nums">
+                              Rejected GRN Qty: {item.rejectedQuantity}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-left sm:text-right shrink-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Line Total
+                        </span>
+                        <p className="text-lg font-extrabold tabular-nums text-blue-700 dark:text-blue-400">
+                          {currency(item.lineTotal)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                      <ItemInput label="Item Code" value={item.itemCode} onChange={(value) => handleItemChange(index, "itemCode", value)} />
+                      <ItemInput label="Item Name" value={item.itemName} onChange={(value) => handleItemChange(index, "itemName", value)} />
+                      <ItemInput label="Description" value={item.description} onChange={(value) => handleItemChange(index, "description", value)} />
+                      <ItemInput label="Unit" value={item.unit} onChange={(value) => handleItemChange(index, "unit", value)} />
+                      <ItemInput label="Quantity" type="number" value={item.quantity} onChange={(value) => handleItemChange(index, "quantity", value)} />
+                      <ItemInput label="Unit Price" type="number" value={item.unitPrice} onChange={(value) => handleItemChange(index, "unitPrice", value)} />
+                      <ItemInput label="Taxable Amount" type="number" value={item.taxableAmount} onChange={(value) => handleItemChange(index, "taxableAmount", value)} />
+                      <ItemInput label="GST %" type="number" value={item.gstRate} onChange={(value) => handleItemChange(index, "gstRate", value)} />
+                      <ItemInput label="CGST %" type="number" value={item.cgstRate} onChange={(value) => handleItemChange(index, "cgstRate", value)} />
+                      <ItemInput label="SGST %" type="number" value={item.sgstRate} onChange={(value) => handleItemChange(index, "sgstRate", value)} />
+                      <ItemInput label="IGST %" type="number" value={item.igstRate} onChange={(value) => handleItemChange(index, "igstRate", value)} />
+                      <ItemInput label="CGST Amount" type="number" value={item.cgstAmount} onChange={(value) => handleItemChange(index, "cgstAmount", value)} />
+                      <ItemInput label="SGST Amount" type="number" value={item.sgstAmount} onChange={(value) => handleItemChange(index, "sgstAmount", value)} />
+                      <ItemInput label="IGST Amount" type="number" value={item.igstAmount} onChange={(value) => handleItemChange(index, "igstAmount", value)} />
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          GST Amount
+                        </p>
+                        <input value={currency(item.gstAmount)} disabled className={`${readOnly} tabular-nums`} />
+                      </div>
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Line Total
+                        </p>
+                        <input value={currency(item.lineTotal)} disabled className={`${readOnly} tabular-nums text-blue-700 dark:text-blue-400`} />
+                      </div>
+                    </div>
+                  </article>
+                ))}
+
+                {!invoiceDraftItems.length ? (
+                  <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/30 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    Select a purchase order or run OCR extraction to load editable invoice items.
+                  </div>
+                ) : null}
+                <ErrorText message={errorsByField.items} />
+              </div>
             </div>
           </section>
         </div>
 
+        {/* Sticky Invoice Summary & Actions Sidebar */}
         <aside className="xl:sticky xl:top-6 xl:self-start">
-          <section ref={gstRef} tabIndex={-1} className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm dark:shadow-slate-950/40 outline-none">
-            <div className="flex items-center gap-2">
-              <FileText size={18} className="text-blue-600" />
-              <h2 className="text-base font-bold text-slate-950 dark:text-slate-100 font-heading">Invoice Summary</h2>
+          <section
+            ref={gstRef}
+            tabIndex={-1}
+            className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40 outline-none"
+          >
+            <div className="flex items-center gap-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-5 py-4">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
+                <Calculator size={17} />
+              </div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
+                Invoice Summary
+              </h2>
             </div>
-            <div className="mt-5 space-y-3 text-sm">
-              <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><strong>{currency(taxSummary.subtotal)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">CGST</span><strong>{currency(taxSummary.cgstTotal)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">SGST</span><strong>{currency(taxSummary.sgstTotal)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">IGST</span><strong>{currency(taxSummary.igstTotal)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Total GST</span><strong>{currency(taxSummary.totalGst)}</strong></div>
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-slate-500">Discount</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  name="discount"
-                  value={taxSummary.discount ?? 0}
-                  onChange={(event) => handleSummaryChargeChange("discount", event.target.value)}
-                  className="h-9 w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-slate-500">Additional Charges</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  name="otherCharges"
-                  value={taxSummary.otherCharges ?? 0}
-                  onChange={(event) => handleSummaryChargeChange("otherCharges", event.target.value)}
-                  className="h-9 w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold"
-                />
-              </div>
-              <div className="flex justify-between"><span className="text-slate-500">Round Off</span><strong>{currency(taxSummary.roundOff)}</strong></div>
-              <div className="border-t border-slate-200 pt-4">
-                <div className="flex justify-between text-lg">
-                  <span className="font-bold text-slate-950 dark:text-slate-100">Grand Total</span>
-                  <strong className="text-blue-700 dark:text-blue-400">{currency(invoiceDraftItems.length ? taxSummary.grandTotal : (selectedPurchaseOrder?.amount ?? 0))}</strong>
+
+            <div className="p-5 sm:p-6">
+              <div className="space-y-3 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Subtotal</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.subtotal)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">CGST</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.cgstTotal)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">SGST</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.sgstTotal)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">IGST</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.igstTotal)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Total GST</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.totalGst)}
+                  </strong>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="text-slate-500 dark:text-slate-400">Discount</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    name="discount"
+                    value={taxSummary.discount ?? 0}
+                    onChange={(event) => handleSummaryChargeChange("discount", event.target.value)}
+                    className="h-9 w-28 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-500 dark:text-slate-400">Additional Charges</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    name="otherCharges"
+                    value={taxSummary.otherCharges ?? 0}
+                    onChange={(event) => handleSummaryChargeChange("otherCharges", event.target.value)}
+                    className="h-9 w-28 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-right text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Round Off</span>
+                  <strong className="tabular-nums text-slate-900 dark:text-slate-100">
+                    {currency(taxSummary.roundOff)}
+                  </strong>
+                </div>
+
+                <div className="mt-4 rounded-xl border border-blue-200/70 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Grand Total</span>
+                    <strong className="text-lg font-extrabold tabular-nums text-blue-700 dark:text-blue-400">
+                      {currency(invoiceDraftItems.length ? taxSummary.grandTotal : (selectedPurchaseOrder?.amount ?? 0))}
+                    </strong>
+                  </div>
                 </div>
               </div>
-            </div>
-            <ErrorText message={errorsByField.gst} />
-            <div className="mt-6 grid gap-3">
-              {isOcrModeActive && !hasSavedOcrReference && !ocrProcessing && (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                  Upload and extract an invoice PDF above to enable submission.
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={submitting || savingDraft || ocrProcessing || loadingPurchaseOrderDetails || loadingEditInvoice || (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 py-3 text-center font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Send size={15} />
-                {ocrProcessing ? "Processing Invoice..." : submitting ? "Submitting..." : "Submit Invoice"}
-              </button>
 
-              <button
-                type="button"
-                onClick={(event) => handleSubmit(event, true)}
-                disabled={submitting || savingDraft || ocrProcessing || loadingPurchaseOrderDetails || loadingEditInvoice || (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))}
-                className="inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 py-2.5 text-center font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Save size={15} />
-                {savingDraft ? "Saving Draft..." : "Save Draft"}
-              </button>
+              <ErrorText message={errorsByField.gst} />
 
-              <button type="button" onClick={() => navigate("/invoices")} className="rounded-lg border border-slate-300 dark:border-slate-800 py-2.5 text-center font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-900">
-                Cancel
-              </button>
+              <div className="mt-6 grid gap-2.5">
+                {isOcrModeActive && !hasSavedOcrReference && !ocrProcessing && (
+                  <p className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+                    Upload and extract an invoice PDF above to enable submission.
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    submitting ||
+                    savingDraft ||
+                    ocrProcessing ||
+                    loadingPurchaseOrderDetails ||
+                    loadingEditInvoice ||
+                    (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))
+                  }
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 text-sm font-semibold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                >
+                  {submitting ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+                  {ocrProcessing ? "Processing Invoice..." : submitting ? "Submitting..." : "Submit Invoice"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(event) => handleSubmit(event, true)}
+                  disabled={
+                    submitting ||
+                    savingDraft ||
+                    ocrProcessing ||
+                    loadingPurchaseOrderDetails ||
+                    loadingEditInvoice ||
+                    (isOcrModeActive && (!hasSavedOcrReference || formData.ocrProcessingStatus === "FAILED"))
+                  }
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-sm font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                >
+                  {savingDraft ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                  {savingDraft ? "Saving Draft..." : "Save Draft"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigate("/invoices")}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-700/70 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </section>
         </aside>
@@ -2903,7 +3600,6 @@ const InvoiceCreate = () => {
     </div>
   );
 };
-
 const InvoiceCreateWithBoundary = (props) => (
   <InvoiceCreateErrorBoundary>
     <InvoiceCreate {...props} />

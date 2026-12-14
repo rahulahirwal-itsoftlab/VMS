@@ -16,6 +16,16 @@ export const ROLES = {
   TEAM_LEAD:     'TEAM_LEAD',
   MANAGER:       'MANAGER',
   FINANCE_HEAD:  'FINANCE_HEAD',
+  WAREHOUSE:     'WAREHOUSE',
+};
+
+export const ROLE_LABELS = {
+  [ROLES.SUPER_ADMIN]:  'Admin',
+  [ROLES.CASE_MANAGER]: 'Case Manager',
+  [ROLES.TEAM_LEAD]:    'Team Lead',
+  [ROLES.MANAGER]:      'Manager',
+  [ROLES.FINANCE_HEAD]: 'Finance Head',
+  [ROLES.WAREHOUSE]:    'Warehouse Manager',
 };
 
 export const AUTH_STATUS = {

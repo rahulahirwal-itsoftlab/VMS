@@ -23,6 +23,7 @@ const ROLE_RANK = {
   [ROLES.MANAGER]: 3,
   [ROLES.TEAM_LEAD]: 2,
   [ROLES.CASE_MANAGER]: 1,
+  [ROLES.WAREHOUSE]: 1,
 };
 const passwordRules = [
   { label: "At least 8 characters", test: (value) => value.length >= 8 },

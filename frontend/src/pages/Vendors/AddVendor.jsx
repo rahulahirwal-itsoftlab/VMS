@@ -1,23 +1,56 @@
 import {
+  AlertCircle,
   ArrowLeft,
   Building2,
-  User,
+  CheckCircle2,
+  CreditCard,
   Landmark,
+  Loader2,
+  StickyNote,
+  User,
 } from "lucide-react";
 
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
+import Button from "../../components/common/Button";
 import { RequiredLabel, ValidationSummary } from "../../components/common/FormValidation";
+import StatusBadge from "../../components/common/StatusBadge";
 import VendorDocumentsPanel from "../../components/vendors/VendorDocumentsPanel";
 import { createVendor, getVendorById, updateVendor } from "../../services/vendorService";
 import { fieldErrorClass, focusValidationField, validateRequiredFields } from "../../utils/validationMatrix";
 import { getErrorMessage, notify } from "../../utils/feedback";
-const input =
-  "w-full rounded-xl border border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none transition focus:border-blue-600 dark:focus:border-blue-500";
 
-const FieldError = ({ message }) => (
-  message ? <p className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1"><span>⚠</span> {message}</p> : null
+const input =
+  "h-11 w-full rounded-xl border border-slate-300 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3.5 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none transition-all shadow-2xs hover:border-slate-400 dark:hover:border-slate-600 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60";
+
+const textareaClass =
+  "w-full rounded-xl border border-slate-300 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3.5 py-3 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none transition-all shadow-2xs hover:border-slate-400 dark:hover:border-slate-600 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60";
+
+const labelClass = "mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200";
+
+const SectionHeader = ({ icon: Icon, title, subtitle }) => (
+  <div className="flex items-center gap-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-5 sm:px-6 py-4">
+    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
+      <Icon className="h-5 w-5" />
+    </div>
+    <div>
+      <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 font-heading">
+        {title}
+      </h2>
+      {subtitle && (
+        <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
+      )}
+    </div>
+  </div>
 );
+
+const FieldError = ({ message }) =>
+  message ? (
+    <p className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-red-600 dark:text-red-400">
+      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+      <span>{message}</span>
+    </p>
+  ) : null;
 
 const initialVendorForm = {
   companyName: "",
@@ -52,10 +85,12 @@ const initialVendorForm = {
   currency: "INR",
   status: "pending",
   notes: "",
+  additionalNotes: "",
 };
 
 const AddVendor = () => {
   const { id } = useParams();
+  const navigate = useNavigate();
   const isEditMode = Boolean(id);
 
   const [formData, setFormData] = useState(initialVendorForm);
@@ -240,11 +275,16 @@ const AddVendor = () => {
   };
 
   if (loadingVendor) {
-    return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-slate-500">Loading vendor...</div>;
+    return (
+      <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 shadow-sm">
+        <Loader2 className="h-7 w-7 animate-spin text-blue-600" />
+        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Loading vendor profile...</p>
+      </div>
+    );
   }
 
   return (
-    <div className="space-y-8">
+    <div className="mx-auto max-w-6xl space-y-6 pb-8">
       {validationErrors.length > 0 && (
         <div ref={validationPanelRef}>
           <ValidationSummary
@@ -255,49 +295,54 @@ const AddVendor = () => {
         </div>
       )}
 
-      {/* Header */}
+      {/* Header Card */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm dark:shadow-slate-950/40">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <Link
+              to="/vendors"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600 dark:hover:text-blue-400 transition"
+            >
+              <ArrowLeft size={14} />
+              Back to Vendors
+            </Link>
 
-      <div className="flex items-center justify-between">
+            <h1 className="mt-3 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100 font-heading">
+              {isEditMode ? "Edit Vendor" : "Add New Vendor"}
+            </h1>
 
-        <div>
-          <Link
-            to="/vendors"
-            className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-blue-600"
-          >
-            <ArrowLeft size={18} />
-            Back to Vendors
-          </Link>
+            <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              {isEditMode
+                ? "Update vendor information, banking details, and compliance documents."
+                : "Create and register a new supplier with GST/PAN compliance and banking details."}
+            </p>
+          </div>
 
-          <h1 className="mt-4 text-4xl font-bold">
-            {isEditMode ? "Edit Vendor" : "Add New Vendor"}
-          </h1>
-
-          <p className="mt-2 text-slate-500">
-            {isEditMode ? "Update vendor information, banking details, and compliance documents." : "Create and register a new supplier in ProcureFlow ERP."}
-          </p>
+          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
+            {generatedVendorCode && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 dark:border-blue-800/80 bg-blue-50 dark:bg-blue-950/40 px-3 py-1.5 text-xs font-bold font-mono text-blue-700 dark:text-blue-300">
+                <CheckCircle2 size={14} />
+                {generatedVendorCode}
+              </span>
+            )}
+            <StatusBadge status={formData.status || "pending"} />
+          </div>
         </div>
-
       </div>
 
       {/* COMPANY INFORMATION */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <SectionHeader
+          icon={Building2}
+          title="Company Information"
+          subtitle="Legal registration, tax classification, and supplier category."
+        />
 
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
-
-        <div className="flex items-center gap-3 border-b p-6">
-
-          <Building2 className="text-blue-600" />
-
-          <h2 className="text-xl font-semibold">
-            Company Information
-          </h2>
-
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 p-4 sm:p-6">
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 p-5 sm:p-6">
           <div>
-            <RequiredLabel helper="Legal vendor name used across PO, invoice, matching, and payment.">Company Name</RequiredLabel>
-
+            <RequiredLabel helper="Legal vendor name used across PO, invoice, matching, and payment.">
+              Company Name
+            </RequiredLabel>
             <input
               name="companyName"
               value={formData.companyName}
@@ -309,20 +354,16 @@ const AddVendor = () => {
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">
-              Vendor Code
-            </label>
-
+            <label className={labelClass}>Vendor Code</label>
             <input
               readOnly
               value={generatedVendorCode || "Generated automatically after creation"}
-              className={`${input} bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400`}
+              className={`${input} bg-slate-50 dark:bg-slate-900/60 font-mono text-xs text-slate-500 dark:text-slate-400`}
             />
           </div>
 
           <div>
             <RequiredLabel>Vendor Category</RequiredLabel>
-
             <select
               className={`${input} ${fieldErrorClass(errorsByField.vendorCategory)}`}
               name="vendorCategory"
@@ -335,37 +376,43 @@ const AddVendor = () => {
               <option value="Distributor">Distributor</option>
               <option value="Service Provider">Service Provider</option>
             </select>
+            <FieldError message={errorsByField.vendorCategory} />
           </div>
 
           <div>
             <RequiredLabel>Vendor Type</RequiredLabel>
-
-            <select className={`${input} ${fieldErrorClass(errorsByField.vendorType)}`} name="vendorType" value={formData.vendorType} onChange={handleChange}>
+            <select
+              className={`${input} ${fieldErrorClass(errorsByField.vendorType)}`}
+              name="vendorType"
+              value={formData.vendorType}
+              onChange={handleChange}
+            >
               <option value="">Select Type</option>
               <option value="Domestic">Domestic</option>
               <option value="International">International</option>
             </select>
+            <FieldError message={errorsByField.vendorType} />
           </div>
 
           <div>
-            <RequiredLabel helper="Required for tax calculation in PO, invoice, and matching.">GST Number</RequiredLabel>
-
+            <RequiredLabel helper="Required for tax calculation in PO, invoice, and matching.">
+              GST Number
+            </RequiredLabel>
             <input
               type="text"
               name="gst"
               value={formData.gst}
               onChange={handleChange}
-              placeholder="Enter GST Number"
-              className={`${input} ${fieldErrorClass(errorsByField.gst)}`}
+              placeholder="27AAAAA1234A1Z5"
+              className={`${input} font-mono uppercase ${fieldErrorClass(errorsByField.gst)}`}
             />
             <FieldError message={errorsByField.gst} />
           </div>
 
           <div>
             <RequiredLabel>PAN Number</RequiredLabel>
-
             <input
-              className={`${input} ${fieldErrorClass(errorsByField.pan)}`}
+              className={`${input} font-mono uppercase ${fieldErrorClass(errorsByField.pan)}`}
               name="pan"
               value={formData.pan}
               onChange={handleChange}
@@ -375,47 +422,55 @@ const AddVendor = () => {
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">CIN (Optional)</label>
-            <input className={input} name="cin" value={formData.cin} onChange={handleChange} placeholder="U12345MP2026PTC000001" />
+            <label className={labelClass}>CIN (Optional)</label>
+            <input
+              className={`${input} font-mono`}
+              name="cin"
+              value={formData.cin}
+              onChange={handleChange}
+              placeholder="U12345MP2026PTC000001"
+            />
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">MSME Number (Optional)</label>
-            <input className={input} name="msmeNumber" value={formData.msmeNumber} onChange={handleChange} placeholder="UDYAM-MP-00-0000000" />
+            <label className={labelClass}>MSME Number (Optional)</label>
+            <input
+              className={`${input} font-mono`}
+              name="msmeNumber"
+              value={formData.msmeNumber}
+              onChange={handleChange}
+              placeholder="UDYAM-MP-00-0000000"
+            />
           </div>
 
           <div>
             <RequiredLabel>Tax Type</RequiredLabel>
-            <select className={`${input} ${fieldErrorClass(errorsByField.taxType)}`} name="taxType" value={formData.taxType} onChange={handleChange}>
+            <select
+              className={`${input} ${fieldErrorClass(errorsByField.taxType)}`}
+              name="taxType"
+              value={formData.taxType}
+              onChange={handleChange}
+            >
               <option value="Regular">Regular</option>
               <option value="Composition">Composition</option>
               <option value="Exempt">Exempt</option>
             </select>
+            <FieldError message={errorsByField.taxType} />
           </div>
-
         </div>
-
-      </div>
+      </section>
 
       {/* PRIMARY CONTACT */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <SectionHeader
+          icon={User}
+          title="Primary Contact"
+          subtitle="Point of contact for purchase orders, compliance, and notifications."
+        />
 
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
-
-        <div className="flex items-center gap-3 border-b p-6">
-
-          <User className="text-blue-600" />
-
-          <h2 className="text-xl font-semibold">
-            Primary Contact
-          </h2>
-
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 p-4 sm:p-6">
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 p-5 sm:p-6">
           <div>
             <RequiredLabel>Contact Person</RequiredLabel>
-
             <input
               type="text"
               name="contactPerson"
@@ -424,11 +479,11 @@ const AddVendor = () => {
               placeholder="Enter Contact Person"
               className={`${input} ${fieldErrorClass(errorsByField.contactPerson)}`}
             />
+            <FieldError message={errorsByField.contactPerson} />
           </div>
 
           <div>
             <RequiredLabel>Designation</RequiredLabel>
-
             <input
               className={`${input} ${fieldErrorClass(errorsByField.designation)}`}
               placeholder="Sales Manager"
@@ -436,11 +491,11 @@ const AddVendor = () => {
               value={formData.designation}
               onChange={handleChange}
             />
+            <FieldError message={errorsByField.designation} />
           </div>
 
           <div>
             <RequiredLabel>Email</RequiredLabel>
-
             <input
               className={`${input} ${fieldErrorClass(errorsByField.email)}`}
               placeholder="john@company.com"
@@ -453,7 +508,6 @@ const AddVendor = () => {
 
           <div>
             <RequiredLabel>Phone Number</RequiredLabel>
-
             <input
               type="tel"
               inputMode="numeric"
@@ -464,10 +518,11 @@ const AddVendor = () => {
               value={formData.phone}
               onChange={handleChange}
             />
+            <FieldError message={errorsByField.phone} />
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">Alternate Phone (Optional)</label>
+            <label className={labelClass}>Alternate Phone (Optional)</label>
             <input
               type="tel"
               inputMode="numeric"
@@ -481,10 +536,7 @@ const AddVendor = () => {
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">
-              Website
-            </label>
-
+            <label className={labelClass}>Website</label>
             <input
               className={input}
               placeholder="www.company.com"
@@ -495,10 +547,7 @@ const AddVendor = () => {
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">
-              Department
-            </label>
-
+            <label className={labelClass}>Department</label>
             <input
               className={input}
               placeholder="Procurement"
@@ -507,205 +556,308 @@ const AddVendor = () => {
               onChange={handleChange}
             />
           </div>
-
         </div>
-
-      </div>
+      </section>
 
       {/* BUSINESS ADDRESS */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <SectionHeader
+          icon={Landmark}
+          title="Business Address"
+          subtitle="Registered office and billing location used on tax documents."
+        />
 
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
-
-        <div className="flex items-center gap-3 border-b p-6">
-
-          <Landmark className="text-blue-600" />
-
-          <h2 className="text-xl font-semibold">
-            Business Address
-          </h2>
-
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 p-4 sm:p-6">
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 p-5 sm:p-6">
           <div>
             <RequiredLabel>Country</RequiredLabel>
-
-            <select className={`${input} ${fieldErrorClass(errorsByField.country)}`} name="country" value={formData.country} onChange={handleChange}>
+            <select
+              className={`${input} ${fieldErrorClass(errorsByField.country)}`}
+              name="country"
+              value={formData.country}
+              onChange={handleChange}
+            >
               <option value="">Select Country</option>
               <option value="India">India</option>
               <option value="United States">United States</option>
               <option value="United Kingdom">United Kingdom</option>
             </select>
+            <FieldError message={errorsByField.country} />
           </div>
 
           <div>
             <RequiredLabel>State</RequiredLabel>
-
-            <input className={`${input} ${fieldErrorClass(errorsByField.state)}`} placeholder="Madhya Pradesh" name="state" value={formData.state} onChange={handleChange} />
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.state)}`}
+              placeholder="Madhya Pradesh"
+              name="state"
+              value={formData.state}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.state} />
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">
-              District
-            </label>
-
-            <input className={input} placeholder="Indore" name="district" value={formData.district} onChange={handleChange} />
+            <label className={labelClass}>District</label>
+            <input
+              className={input}
+              placeholder="Indore"
+              name="district"
+              value={formData.district}
+              onChange={handleChange}
+            />
           </div>
 
           <div>
             <RequiredLabel>City</RequiredLabel>
-
-            <input className={`${input} ${fieldErrorClass(errorsByField.city)}`} placeholder="Indore" name="city" value={formData.city} onChange={handleChange} />
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.city)}`}
+              placeholder="Indore"
+              name="city"
+              value={formData.city}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.city} />
           </div>
 
           <div>
             <RequiredLabel>Postal Code</RequiredLabel>
-
             <input
               type="text"
               inputMode="numeric"
               maxLength={6}
-              className={`${input} ${fieldErrorClass(errorsByField.postalCode)}`}
+              className={`${input} font-mono ${fieldErrorClass(errorsByField.postalCode)}`}
               placeholder="452001"
               name="postalCode"
               value={formData.postalCode}
               onChange={handleChange}
             />
+            <FieldError message={errorsByField.postalCode} />
           </div>
 
           <div>
             <RequiredLabel>Address Line 1</RequiredLabel>
-            <input className={`${input} ${fieldErrorClass(errorsByField.addressLine1)}`} placeholder="Plot 42, Industrial Area" name="addressLine1" value={formData.addressLine1} onChange={handleChange} />
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.addressLine1)}`}
+              placeholder="Plot 42, Industrial Area"
+              name="addressLine1"
+              value={formData.addressLine1}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.addressLine1} />
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium">Address Line 2 (Optional)</label>
-            <input className={input} placeholder="Near Logistics Park" name="addressLine2" value={formData.addressLine2} onChange={handleChange} />
-          </div>
-
-          <div className="col-span-1 sm:col-span-2">
-            <label className="mb-2 block text-sm font-medium">
-              Full Address
-            </label>
-
-            <textarea
-              rows={4}
+            <label className={labelClass}>Address Line 2 (Optional)</label>
+            <input
               className={input}
-              placeholder="Enter complete business address"
-              name="address"
-              value={formData.address || [formData.addressLine1, formData.addressLine2, formData.city, formData.state, formData.postalCode, formData.country].filter(Boolean).join(", ")}
+              placeholder="Near Logistics Park"
+              name="addressLine2"
+              value={formData.addressLine2}
               onChange={handleChange}
             />
           </div>
 
+          <div className="col-span-1 sm:col-span-2">
+            <label className={labelClass}>Full Address</label>
+            <textarea
+              rows={3}
+              className={textareaClass}
+              placeholder="Enter complete business address"
+              name="address"
+              value={
+                formData.address ||
+                [
+                  formData.addressLine1,
+                  formData.addressLine2,
+                  formData.city,
+                  formData.state,
+                  formData.postalCode,
+                  formData.country,
+                ]
+                  .filter(Boolean)
+                  .join(", ")
+              }
+              onChange={handleChange}
+            />
+          </div>
         </div>
+      </section>
 
-      </div>
+      {/* FINANCIAL & BANKING INFORMATION */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <SectionHeader
+          icon={CreditCard}
+          title="Financial Information"
+          subtitle="Verified beneficiary bank account and commercial payment terms."
+        />
 
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 p-5 sm:p-6">
+          <div>
+            <RequiredLabel>Bank Name</RequiredLabel>
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.bankName)}`}
+              placeholder="HDFC Bank"
+              name="bankName"
+              value={formData.bankName}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.bankName} />
+          </div>
 
-        <div className="border-b p-6">
+          <div>
+            <RequiredLabel>Account Holder</RequiredLabel>
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.accountHolder)}`}
+              placeholder="ABC Industries Pvt Ltd"
+              name="accountHolder"
+              value={formData.accountHolder}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.accountHolder} />
+          </div>
 
-          <h2 className="text-xl font-semibold">
-            Financial Information
-          </h2>
+          <div>
+            <RequiredLabel>Account Number</RequiredLabel>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={18}
+              className={`${input} font-mono ${fieldErrorClass(errorsByField.accountNumber)}`}
+              placeholder="9 to 18 digit account number"
+              name="accountNumber"
+              value={formData.accountNumber}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.accountNumber} />
+          </div>
 
+          <div>
+            <RequiredLabel>IFSC Code</RequiredLabel>
+            <input
+              className={`${input} font-mono uppercase ${fieldErrorClass(errorsByField.ifscCode)}`}
+              placeholder="HDFC0001234"
+              name="ifscCode"
+              value={formData.ifscCode}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.ifscCode} />
+          </div>
+
+          <div>
+            <RequiredLabel>Bank Branch</RequiredLabel>
+            <input
+              className={`${input} ${fieldErrorClass(errorsByField.bankBranch)}`}
+              placeholder="Vijay Nagar Branch"
+              name="bankBranch"
+              value={formData.bankBranch}
+              onChange={handleChange}
+            />
+            <FieldError message={errorsByField.bankBranch} />
+          </div>
+
+          <div>
+            <label className={labelClass}>Payment Terms</label>
+            <select
+              className={input}
+              name="paymentTerms"
+              value={formData.paymentTerms}
+              onChange={handleChange}
+            >
+              <option>Net 15</option>
+              <option>Net 30</option>
+              <option>Net 45</option>
+              <option>Net 60</option>
+            </select>
+          </div>
+
+          <div>
+            <label className={labelClass}>Currency</label>
+            <select
+              className={input}
+              name="currency"
+              value={formData.currency}
+              onChange={handleChange}
+            >
+              <option>INR</option>
+              <option>USD</option>
+              <option>EUR</option>
+            </select>
+          </div>
+
+          <div>
+            <label className={labelClass}>Approval Status</label>
+            <select
+              className={input}
+              name="status"
+              value={formData.status}
+              onChange={handleChange}
+              disabled
+            >
+              <option value="pending">Pending</option>
+              <option value="active">Approved</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+              <option value="blocked">On Hold / Blocked</option>
+            </select>
+          </div>
         </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 p-4 sm:p-6">
-
-          <input className={`${input} ${fieldErrorClass(errorsByField.bankName)}`} placeholder="Bank Name *" name="bankName" value={formData.bankName} onChange={handleChange} />
-
-          <input className={`${input} ${fieldErrorClass(errorsByField.accountHolder)}`} placeholder="Account Holder *" name="accountHolder" value={formData.accountHolder} onChange={handleChange} />
-
-          <input
-            type="text"
-            inputMode="numeric"
-            maxLength={18}
-            className={`${input} ${fieldErrorClass(errorsByField.accountNumber)}`}
-            placeholder="Account Number *"
-            name="accountNumber"
-            value={formData.accountNumber}
-            onChange={handleChange}
-          />
-
-          <input className={`${input} ${fieldErrorClass(errorsByField.ifscCode)}`} placeholder="IFSC Code *" name="ifscCode" value={formData.ifscCode} onChange={handleChange} />
-
-          <input className={`${input} ${fieldErrorClass(errorsByField.bankBranch)}`} placeholder="Branch *" name="bankBranch" value={formData.bankBranch} onChange={handleChange} />
-
-          <select className={input} name="paymentTerms" value={formData.paymentTerms} onChange={handleChange}>
-            <option>Net 15</option>
-            <option>Net 30</option>
-            <option>Net 45</option>
-            <option>Net 60</option>
-          </select>
-
-          <select className={input} name="currency" value={formData.currency} onChange={handleChange}>
-            <option>INR</option>
-            <option>USD</option>
-            <option>EUR</option>
-          </select>
-
-          <select className={input} name="status" value={formData.status} onChange={handleChange} disabled>
-            <option value="pending">Pending</option>
-            <option value="active">Approved</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
-            <option value="blocked">On Hold / Blocked</option>
-          </select>
-
-        </div>
-
-      </div>
+      </section>
 
       <VendorDocumentsPanel vendorId={activeVendorId} initialDocuments={vendorDocuments} />
 
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+      {/* ADDITIONAL NOTES */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm dark:shadow-slate-950/40">
+        <SectionHeader
+          icon={StickyNote}
+          title="Additional Notes"
+          subtitle="Internal onboarding notes or special commercial remarks."
+        />
 
-        <div className="border-b p-6">
-
-          <h2 className="text-xl font-semibold">
-            Additional Notes
-          </h2>
-
-        </div>
-
-        <div className="p-6">
-
+        <div className="p-5 sm:p-6">
           <textarea
-            rows={5}
-            className={input}
+            rows={4}
+            className={textareaClass}
             placeholder="Enter additional notes..."
             name="additionalNotes"
-            value={formData.additionalNotes}
+            value={formData.additionalNotes ?? ""}
             onChange={handleChange}
           />
-
         </div>
+      </section>
 
+      {/* Action Footer */}
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm">
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Fields marked with <span className="font-bold text-red-600">*</span> are required for procurement and Finance verification.
+        </p>
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => navigate("/vendors")}
+          >
+            Cancel
+          </Button>
+
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={submitting}
+            className="inline-flex h-10 items-center justify-center rounded-xl bg-slate-800 dark:bg-slate-700 px-5 text-sm font-medium text-white hover:bg-slate-900 dark:hover:bg-slate-600 disabled:opacity-50 transition cursor-pointer shadow-sm"
+          >
+            Save Draft
+          </button>
+
+          <Button
+            type="button"
+            variant="primary"
+            isLoading={submitting}
+            onClick={handleSubmit}
+          >
+            {submitting ? (isPersistedVendor ? "Saving..." : "Creating...") : isPersistedVendor ? "Save Changes" : "Create Vendor"}
+          </Button>
+        </div>
       </div>
-
-      <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 sm:gap-4">
-
-        <button className="rounded-xl border border-slate-300 dark:border-slate-800 px-6 py-3 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900">
-          Cancel
-        </button>
-
-        <button className="rounded-xl bg-slate-800 dark:bg-slate-700 px-6 py-3 font-medium text-white hover:bg-slate-900 dark:hover:bg-slate-650">
-          Save Draft
-        </button>
-
-        <button
-          onClick={handleSubmit}
-          disabled={submitting}
-          className="rounded-xl bg-blue-600 px-6 py-3 font-medium text-white hover:bg-blue-700"
-        >
-          {submitting ? (isPersistedVendor ? "Saving..." : "Creating...") : isPersistedVendor ? "Save Changes" : "Create Vendor"}
-        </button>
-
-      </div>
-
     </div>
   );
 };

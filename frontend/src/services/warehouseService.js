@@ -1,35 +1,6 @@
 import api from '../api/axios';
 
-const warehouseApi = {
-  get: (url, config = {}) =>
-    api.get(url, {
-      ...config,
-      __skipAuthRedirect: true,
-      __skipAuthClear: true,
-      headers: { 'x-warehouse-demo': 'true', ...(config?.headers || {}) },
-    }),
-  post: (url, data, config = {}) =>
-    api.post(url, data, {
-      ...config,
-      __skipAuthRedirect: true,
-      __skipAuthClear: true,
-      headers: { 'x-warehouse-demo': 'true', ...(config?.headers || {}) },
-    }),
-  put: (url, data, config = {}) =>
-    api.put(url, data, {
-      ...config,
-      __skipAuthRedirect: true,
-      __skipAuthClear: true,
-      headers: { 'x-warehouse-demo': 'true', ...(config?.headers || {}) },
-    }),
-  delete: (url, config = {}) =>
-    api.delete(url, {
-      ...config,
-      __skipAuthRedirect: true,
-      __skipAuthClear: true,
-      headers: { 'x-warehouse-demo': 'true', ...(config?.headers || {}) },
-    }),
-};
+const warehouseApi = api;
 
 // ─── Warehouses ───────────────────────────────────────────────────────────────
 

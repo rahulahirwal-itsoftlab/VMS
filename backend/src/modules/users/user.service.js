@@ -51,8 +51,8 @@ const checkManageAuthority = (requester, targetUserOrRole, operation = 'manage')
 };
 
 const DELETE_TARGET_ROLES_BY_REQUESTER_ROLE = {
-  SUPER_ADMIN: ['SUPER_ADMIN', 'FINANCE_HEAD', 'MANAGER', 'TEAM_LEAD', 'CASE_MANAGER'],
-  FINANCE_HEAD: ['MANAGER', 'TEAM_LEAD', 'CASE_MANAGER'],
+  SUPER_ADMIN: ['SUPER_ADMIN', 'FINANCE_HEAD', 'MANAGER', 'TEAM_LEAD', 'CASE_MANAGER', 'WAREHOUSE'],
+  FINANCE_HEAD: ['MANAGER', 'TEAM_LEAD', 'CASE_MANAGER', 'WAREHOUSE'],
 };
 
 const checkDeleteAuthority = (requester, targetUser) => {

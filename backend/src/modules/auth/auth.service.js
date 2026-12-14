@@ -9,10 +9,10 @@ import {
 } from "../../utils/jwt.js";
 import { AUTH_MESSAGES } from "./auth.constants.js";
 import ApiError from "../../utils/ApiError.js";
-import { UserEntity } from "../../zodSchema/index.js";
+import { UserEntity, ROLE_LABELS } from "../../zodSchema/auth.model.js";
 import sendEmail from "../../utils/email.js";
 import { sanitizeUser } from "../../utils/sanitizeUser.js";
-import { attachPermissions } from "./role-permissions.js";
+import { attachPermissions, normalizeRoleKey } from "./role-permissions.js";
 import prisma from "../../config/prisma.js";
 import { USER_ACCOUNT_STATUS } from "../users/user-status.constants.js";
 import {
@@ -87,6 +87,15 @@ class AuthService {
         ...lockData,
       });
       throw new ApiError(401, AUTH_MESSAGES.INVALID_CREDENTIALS);
+    }
+
+    if (meta?.selectedRole) {
+      const expectedRole = normalizeRoleKey(meta.selectedRole);
+      const actualRole = normalizeRoleKey(user[UserEntity.columns.ROLE]);
+      if (expectedRole && actualRole !== expectedRole) {
+        const expectedLabel = ROLE_LABELS[expectedRole] || expectedRole;
+        throw new ApiError(403, `Access denied. This account is not authorized for the ${expectedLabel} portal.`);
+      }
     }
 
     if (user.must_change_password) {

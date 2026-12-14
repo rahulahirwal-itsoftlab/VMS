@@ -87,6 +87,7 @@ const ROLE_RANK = {
   MANAGER: 3,
   TEAM_LEAD: 2,
   CASE_MANAGER: 1,
+  WAREHOUSE: 1,
 };
 
 // ── SortHeader Component ─────────────────────────────────────────────────────
@@ -739,6 +740,10 @@ const UsersList = () => {
             {
               value: ROLES.CASE_MANAGER,
               label: ROLE_LABELS[ROLES.CASE_MANAGER],
+            },
+            {
+              value: ROLES.WAREHOUSE,
+              label: ROLE_LABELS[ROLES.WAREHOUSE],
             },
           ]}
           placeholder="All Roles"

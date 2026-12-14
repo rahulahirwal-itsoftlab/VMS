@@ -2,7 +2,7 @@ import express from 'express';
 import { protect } from '../../middleware/auth.middleware.js';
 import authorize from '../../middleware/authorize.middleware.js';
 import invoiceController from './invoice.controller.js';
-import { uploadInvoiceFile } from './invoice.upload.js';
+import { uploadInvoicePdfOnly } from './invoice.upload.js';
 import { ROLES } from '../../zodSchema/index.js';
 
 const router = express.Router();
@@ -15,7 +15,7 @@ router.post(
     ROLES.CASE_MANAGER,
     ROLES.SUPER_ADMIN,
   ]),
-  uploadInvoiceFile.single('invoiceFile'),
+  uploadInvoicePdfOnly.single('invoiceFile'),
   invoiceController.processInvoiceOcr,
 );
 

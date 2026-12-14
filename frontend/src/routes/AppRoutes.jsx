@@ -46,6 +46,7 @@ const InvoiceList = lazyWithRetry(() => import("../pages/Invoices/InvoiceList"))
 const InvoiceDetails = lazyWithRetry(() => import("../pages/Invoices/InvoiceDetails"));
 const InvoiceCreate = lazyWithRetry(() => import("../pages/Invoices/InvoiceCreate"));
 const InvoiceCreateEntry = lazyWithRetry(() => import("../pages/Invoices/InvoiceCreateEntry"));
+const UploadInvoicePdf = lazyWithRetry(() => import("../pages/Invoices/UploadInvoicePdf"));
 
 const ApprovalsList = lazyWithRetry(() => import("../pages/Approvals/ApprovalsList"));
 const PaymentApprovalDetails = lazyWithRetry(() => import("../pages/Approvals/PaymentApprovalDetails"));
@@ -82,7 +83,6 @@ const StockTransfers = lazyWithRetry(() => import("../pages/Warehouse/StockTrans
 const StockAdjustments = lazyWithRetry(() => import("../pages/Warehouse/StockAdjustments"));
 const StockMovements = lazyWithRetry(() => import("../pages/Warehouse/StockMovements"));
 const WarehouseReports = lazyWithRetry(() => import("../pages/Warehouse/WarehouseReports"));
-const WarehouseLogin = lazyWithRetry(() => import("../pages/Warehouse/WarehouseLogin"));
 
 const Login = lazyWithRetry(() => import("../pages/Auth/Login"));
 const ForgotPassword = lazyWithRetry(() => import("../pages/Auth/ForgotPassword"));
@@ -126,7 +126,7 @@ const AppRoutes = () => {
     <Routes>
       {/* Auth Routes */}
       <Route path="/login" element={renderLazyRoute(Login, "Loading login...")} />
-      <Route path="/warehouse/login" element={renderLazyRoute(WarehouseLogin, "Loading warehouse login...")} />
+      <Route path="/warehouse/login" element={<Navigate to="/login?role=WAREHOUSE" replace />} />
       <Route
         path="/api/health"
         element={
@@ -196,10 +196,10 @@ const AppRoutes = () => {
         <Route path="/invoices" element={renderLazyRoute(InvoiceList, "Loading invoices...")} />
         <Route path="/invoices/new" element={renderLazyRoute(InvoiceCreateEntry, "Loading invoice options...")} />
         <Route path="/invoices/create" element={renderLazyRoute(InvoiceCreate, "Loading invoice form...")} />
-        <Route path="/invoices/create/ocr" element={renderLazyRoute(InvoiceCreate, "Loading PDF invoice extractor...")} />
+        <Route path="/invoices/create/ocr" element={renderLazyRoute(UploadInvoicePdf, "Loading PDF invoice upload...")} />
         <Route path="/invoices/create/ocr/:draftId" element={renderLazyRoute(InvoiceCreate, "Loading OCR invoice review...")} />
         <Route path="/invoices/ocr/review/:draftId" element={<LegacyOcrReviewRedirect />} />
-        <Route path="/invoices/ocr" element={renderLazyRoute(InvoiceCreate, "Loading PDF invoice extractor...")} />
+        <Route path="/invoices/ocr" element={renderLazyRoute(UploadInvoicePdf, "Loading PDF invoice upload...")} />
         <Route path="/invoices/:id" element={renderLazyRoute(InvoiceDetails, "Loading invoice...")} />
         <Route path="/invoices/:id/edit" element={renderLazyRoute(InvoiceCreate, "Loading invoice form...")} />
         <Route path="/invoices/:id/preview" element={renderLazyRoute(InvoiceDetails, "Loading invoice...")} />
@@ -245,7 +245,7 @@ const AppRoutes = () => {
 
       </Route>
 
-      {/* Warehouse Management (Protected by Warehouse static auth or VMS session) */}
+      {/* Warehouse Management (Phase 1 - Protected by JWT & RBAC) */}
       <Route
         element={
           <WarehouseProtectedRoute>

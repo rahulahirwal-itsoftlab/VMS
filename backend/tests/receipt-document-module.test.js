@@ -118,6 +118,7 @@ const UUIDS = {
   TL: '10000000-0000-4000-8000-000000000003',
   MGR: '10000000-0000-4000-8000-000000000004',
   FH: '10000000-0000-4000-8000-000000000005',
+  WH: '10000000-0000-4000-8000-000000000006',
   VENDOR: '20000000-0000-4000-8000-000000000001',
   PO_SMALL: '30000000-0000-4000-8000-000000000001',
   PO_MEDIUM: '30000000-0000-4000-8000-000000000002',
@@ -137,6 +138,7 @@ const USERS = {
   [UUIDS.TL]: { id: UUIDS.TL, email: 'tl@vms.test', role: ROLES.TEAM_LEAD, first_name: 'Team', last_name: 'Lead', status: 'ACTIVE', deleted_at: null, must_change_password: false, employee_id: 'EMP003' },
   [UUIDS.MGR]: { id: UUIDS.MGR, email: 'mgr@vms.test', role: ROLES.MANAGER, first_name: 'Ops', last_name: 'Manager', status: 'ACTIVE', deleted_at: null, must_change_password: false, employee_id: 'EMP004' },
   [UUIDS.FH]: { id: UUIDS.FH, email: 'fh@vms.test', role: ROLES.FINANCE_HEAD, first_name: 'Finance', last_name: 'Head', status: 'ACTIVE', deleted_at: null, must_change_password: false, employee_id: 'EMP005' },
+  [UUIDS.WH]: { id: UUIDS.WH, email: 'wh@vms.test', role: ROLES.WAREHOUSE, first_name: 'Warehouse', last_name: 'Manager', status: 'ACTIVE', deleted_at: null, must_change_password: false, employee_id: 'EMP006' },
 };
 
 let seqCounter = 100;
@@ -591,7 +593,7 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     const routesSrc = fs.readFileSync(path.join(root, 'frontend/src/routes/AppRoutes.jsx'), 'utf8');
 
     const whDemoBlock = sidebarSrc.slice(
-      sidebarSrc.indexOf('const WAREHOUSE_DEMO_NAVIGATION = ['),
+      sidebarSrc.indexOf('const WAREHOUSE_NAVIGATION = ['),
       sidebarSrc.indexOf('const SUPER_ADMIN_NAVIGATION = ['),
     );
     const cmBlock = sidebarSrc.slice(
@@ -607,6 +609,8 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     assert.ok(!getPermissionsForRole(ROLES.CASE_MANAGER).includes(PERMISSION_KEYS.VERIFY_RECEIPT_DOCUMENTS));
     assert.ok(getPermissionsForRole(ROLES.TEAM_LEAD).includes(PERMISSION_KEYS.VERIFY_RECEIPT_DOCUMENTS));
     assert.ok(getPermissionsForRole(ROLES.MANAGER).includes(PERMISSION_KEYS.VERIFY_RECEIPT_DOCUMENTS));
+    assert.ok(getPermissionsForRole(ROLES.WAREHOUSE).includes(PERMISSION_KEYS.MANAGE_RECEIPT_DOCUMENTS));
+    assert.ok(!getPermissionsForRole(ROLES.WAREHOUSE).includes(PERMISSION_KEYS.VERIFY_RECEIPT_DOCUMENTS));
     assert.ok(getPermissionsForRole(ROLES.FINANCE_HEAD).includes(PERMISSION_KEYS.VERIFY_RECEIPT_DOCUMENTS));
   });
 
@@ -644,10 +648,24 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     assert.equal(res.body.data.purchase_order.po_number, 'PO-2026-0001');
     assert.ok(state.auditLogs.some((a) => a.action === 'receipt_created'));
 
-    const whRes = await invokeApp({
+    const rejectedDemoRes = await invokeApp({
       method: 'POST',
       url: '/api/v1/receipt-documents',
       headers: { 'x-warehouse-demo': 'true' },
+      body: {
+        purchaseOrderId: UUIDS.PO_MEDIUM,
+        warehouseId: UUIDS.WH_MAIN,
+        receivedBy: 'Warehouse Receiver',
+        items: [{ item_code: 'MOD-NEW-99', item_name: 'Industrial Barcode Scanner', ordered_quantity: 5, received_quantity: 3, accepted_quantity: 3, rejected_quantity: 0, unit_price: 10000 }],
+      },
+    });
+    assert.equal(rejectedDemoRes.status, 401);
+
+    const whToken = signToken(USERS[UUIDS.WH]);
+    const whRes = await invokeApp({
+      method: 'POST',
+      url: '/api/v1/receipt-documents',
+      headers: { authorization: `Bearer ${whToken}` },
       body: {
         purchaseOrderId: UUIDS.PO_MEDIUM,
         warehouseId: UUIDS.WH_MAIN,
@@ -1033,21 +1051,27 @@ describe('Receipt Document Module — End-to-End Integration Suite', () => {
     assert.equal(listRes.body.data.summary.draftCount, 1);
   });
 
-  it('23. Warehouse API returns only active warehouses for Case Manager, rejects missing/inactive warehouse on Receipt Document, and prevents duplicate stock on repeated approval', async () => {
+  it('23. Receipt Document active warehouses API returns only active warehouses for Case Manager while Warehouse API is blocked (403), rejects missing/inactive warehouse, and prevents duplicate stock on repeated approval', async () => {
     const cmToken = signToken(USERS[UUIDS.CM]);
     const tlToken = signToken(USERS[UUIDS.TL]);
 
-    const whListRes = await invokeApp({
+    const blockedWhApi = await invokeApp({
       url: '/api/v1/warehouse/warehouses?status=ACTIVE&limit=200',
+      headers: { Authorization: `Bearer ${cmToken}` },
+    });
+    assert.equal(blockedWhApi.status, 403);
+
+    const whListRes = await invokeApp({
+      url: '/api/v1/receipt-documents/warehouses',
       headers: { Authorization: `Bearer ${cmToken}` },
     });
     assert.equal(whListRes.status, 200);
     assert.equal(whListRes.body.success, true);
-    assert.equal(whListRes.body.warehouses.length, 1);
-    assert.equal(whListRes.body.warehouses[0].id, UUIDS.WH_MAIN);
-    assert.equal(whListRes.body.warehouses[0].name, 'Central Warehouse');
-    assert.equal(whListRes.body.warehouses[0].location, 'Mumbai, MH');
-    assert.equal(whListRes.body.warehouses[0].status, 'ACTIVE');
+    assert.equal(whListRes.body.data.length, 1);
+    assert.equal(whListRes.body.data[0].id, UUIDS.WH_MAIN);
+    assert.equal(whListRes.body.data[0].name, 'Central Warehouse');
+    assert.equal(whListRes.body.data[0].location, 'Mumbai, MH');
+    assert.equal(whListRes.body.data[0].status, 'ACTIVE');
 
     const missingWhRes = await invokeApp({
       method: 'POST',

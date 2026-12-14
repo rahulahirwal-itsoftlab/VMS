@@ -54,7 +54,12 @@ const getSafeAuthErrorMessage = (err) => {
   }
 
   if (status === 401) return GENERIC_LOGIN_ERROR;
-  if (status === 403) return "You do not have permission to access this page.";
+  if (status === 403) {
+    if (typeof responseMessage === "string" && responseMessage.trim() && !INTERNAL_ERROR_PATTERNS.some((pattern) => pattern.test(responseMessage))) {
+      return responseMessage.trim();
+    }
+    return "You do not have permission to access this page.";
+  }
   if (status === 404) return "Resource not found.";
 
   if (typeof responseMessage === "string" && responseMessage.trim()) {
@@ -69,9 +74,13 @@ const getSafeAuthErrorMessage = (err) => {
   return "An unexpected error occurred. Please try again.";
 };
 
-export const login = async ({ email, password, rememberMe }) => {
+export const login = async ({ email, password, rememberMe, selectedRole }) => {
   try {
-    const res = await api.post("/v1/auth/login", { email, password });
+    const res = await api.post("/v1/auth/login", {
+      email,
+      password,
+      ...(selectedRole ? { selectedRole } : {}),
+    });
     const { user, accessToken, refreshToken, requiresPasswordChange, passwordChangeToken } = res.data?.data || {};
 
     if (requiresPasswordChange && passwordChangeToken) {

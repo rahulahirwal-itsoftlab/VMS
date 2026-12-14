@@ -1412,13 +1412,35 @@ class InvoiceController {
     });
     const file = req.file || (req.files && req.files.invoiceFile && req.files.invoiceFile[0]);
     if (!file) {
-      throw new ApiError(400, 'Please upload an invoice document file (PDF, PNG, JPG, JPEG, or TIFF).');
+      throw new ApiError(400, 'Please select a PDF invoice file to upload.');
+    }
+    const uploadedExt = path.extname(file.originalname || '').toLowerCase();
+    const uploadedMime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (uploadedExt !== '.pdf' || !['application/pdf', 'application/x-pdf'].includes(uploadedMime)) {
+      if (file.path && fs.existsSync(file.path)) {
+        try { fs.unlinkSync(file.path); } catch { /* ignore cleanup */ }
+      }
+      throw new ApiError(400, 'Only PDF invoice files are allowed.');
     }
     ocrLog('API', 'File received', {
       originalFileName: file.originalname,
       mimeType: file.mimetype,
       fileSize: file.size,
     });
+
+    const duplicateDocument = await invoiceOcrPersistenceService.findDuplicateUploadedDocument({
+      file,
+      user: req.user,
+    });
+    if (duplicateDocument) {
+      if (file.path && fs.existsSync(file.path)) {
+        try { fs.unlinkSync(file.path); } catch { /* ignore cleanup */ }
+      }
+      throw new ApiError(
+        409,
+        `This invoice PDF ("${duplicateDocument.original_file_name}") has already been uploaded. Duplicate submissions are prevented.`,
+      );
+    }
 
     const ocrDocument = await invoiceOcrPersistenceService.createProcessingDocument({ file, user: req.user });
     console.info('[OCR PERF] Job created:', ocrDocument.id);
@@ -2106,6 +2128,8 @@ class InvoiceController {
           processingStatus: 'UPLOADED',
           ocrStatus: 'NOT_STARTED',
           fileName: ocrDocument.fileName,
+          fileUrl: ocrDocument.fileReference,
+          fileAccessUrl: `/api/v1/invoices/ocr/${ocrDocument.id}/file`,
           fileType: ocrDocument.fileType,
           fileSize: ocrDocument.fileSize,
           queuePosition: queuedJob.queuePosition,
@@ -2213,6 +2237,8 @@ class InvoiceController {
         progress: jobProgress,
         ocrConfidence: Number(document.ocr_confidence || 0),
         fileName: document.original_file_name,
+        fileUrl: document.file_reference || null,
+        fileAccessUrl: `/api/v1/invoices/ocr/${document.id}/file`,
         fileType: document.file_type || document.mime_type,
         fileSize: document.file_size,
         startedAt: document.processing_started_at,
@@ -2221,6 +2247,36 @@ class InvoiceController {
         errorMessage: safeErrorMessage,
       },
     });
+  });
+
+  listUploadedOcrDocuments = asyncHandler(async (req, res) => {
+    const result = await invoiceOcrPersistenceService.listUploadedDocuments(req.user, req.query);
+    res.status(200).json({
+      success: true,
+      ...result,
+    });
+  });
+
+  downloadUploadedOcrPdf = asyncHandler(async (req, res) => {
+    const document = await invoiceOcrPersistenceService.getDocumentRecord(req.params.ocrId, req.user);
+    if (!document || !document.stored_file_name) {
+      throw new ApiError(404, 'Uploaded invoice PDF document not found.');
+    }
+
+    const safeBaseName = path.basename(document.stored_file_name);
+    const resolvedPath = path.resolve(INVOICE_UPLOAD_DIR, safeBaseName);
+    if (!resolvedPath.startsWith(INVOICE_UPLOAD_DIR) || !fs.existsSync(resolvedPath)) {
+      throw new ApiError(404, 'Stored invoice PDF file could not be found on the server.');
+    }
+
+    const isDownload = req.query?.download === 'true';
+    const downloadName = path.basename(document.original_file_name || safeBaseName).replace(/[^a-zA-Z0-9._() -]/g, '_');
+    res.setHeader('Content-Type', document.mime_type || 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `${isDownload ? 'attachment' : 'inline'}; filename="${downloadName}"`,
+    );
+    fs.createReadStream(resolvedPath).pipe(res);
   });
 
   getOcrInvoiceEnrichment = asyncHandler(async (req, res) => {

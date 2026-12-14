@@ -21,7 +21,7 @@ import {
   approvedPurchaseOrdersForInvoiceSchema,
 } from './invoice.validation.js';
 import { ROLES } from '../../zodSchema/index.js';
-import { uploadInvoiceFile } from './invoice.upload.js';
+import { uploadInvoiceFile, uploadInvoicePdfOnly } from './invoice.upload.js';
 
 const router = express.Router();
 
@@ -100,15 +100,25 @@ router.get('/next-number',
 );
 
 
-// ─── OCR Processing Route ──────────────────────────────────────────────────
+// ─── OCR Processing & Uploaded Invoice PDF Routes ──────────────────────────
 router.post(
   '/process-ocr',
   authorize([
     ROLES.CASE_MANAGER,
     ROLES.SUPER_ADMIN,
   ]),
-  uploadInvoiceFile.single('invoiceFile'),
+  uploadInvoicePdfOnly.single('invoiceFile'),
   invoiceController.processInvoiceOcr
+);
+
+router.get(
+  '/ocr/documents',
+  authorize([
+    ROLES.CASE_MANAGER,
+    ROLES.FINANCE_HEAD,
+    ROLES.SUPER_ADMIN,
+  ]),
+  invoiceController.listUploadedOcrDocuments,
 );
 
 router.get(
@@ -129,6 +139,16 @@ router.get(
     ROLES.SUPER_ADMIN,
   ]),
   invoiceController.getOcrInvoiceStatus,
+);
+
+router.get(
+  '/ocr/:ocrId/file',
+  authorize([
+    ROLES.CASE_MANAGER,
+    ROLES.FINANCE_HEAD,
+    ROLES.SUPER_ADMIN,
+  ]),
+  invoiceController.downloadUploadedOcrPdf,
 );
 
 // ─── Base Collection Routes ───────────────────────────────────────────────────

@@ -945,13 +945,72 @@ export const waitForOcrInvoiceDraft = async ({ ocrId, onStatus, signal, maxAttem
   throw error;
 };
 
-export const startInvoiceOcrJob = async (file, { onStatus } = {}) => {
+export const getUploadedInvoiceDocuments = async (params = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== ""),
+  );
+  const res = await api.get("/v1/invoices/ocr/documents", { params: cleanParams });
+  return {
+    documents: safeArray(res.data?.documents),
+    total: Number(res.data?.total || 0),
+    page: Number(res.data?.page || 1),
+    limit: Number(res.data?.limit || 20),
+    totalPages: Number(res.data?.totalPages || 1),
+  };
+};
+
+export const openOrDownloadUploadedOcrPdf = async (
+  ocrId,
+  fallbackFilename = "invoice-document.pdf",
+  openInNewTab = true,
+) => {
+  const res = await api.get(`/v1/invoices/ocr/${ocrId}/file`, {
+    params: openInNewTab ? undefined : { download: "true" },
+    responseType: "blob",
+  });
+  const contentType = res.headers?.["content-type"] || "application/pdf";
+  const blob = new Blob([res.data], { type: contentType });
+  const url = window.URL.createObjectURL(blob);
+
+  if (openInNewTab) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+    return true;
+  }
+
+  let filename = fallbackFilename;
+  const disposition = res.headers?.["content-disposition"];
+  if (disposition && disposition.includes("filename=")) {
+    const matches = /filename="?([^";]+)"?/.exec(disposition);
+    if (matches && matches[1]) {
+      filename = matches[1];
+    }
+  }
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  return true;
+};
+
+export const startInvoiceOcrJob = async (file, { onStatus, onUploadProgress } = {}) => {
   const formData = new FormData();
   formData.append("invoiceFile", file);
 
   const res = await api.post("/v1/invoices/process-ocr", formData, {
     headers: { "Content-Type": "multipart/form-data" },
     timeout: 30000,
+    onUploadProgress: (progressEvent) => {
+      if (!onUploadProgress) return;
+      const total = Number(progressEvent.total || 0);
+      if (total > 0) {
+        onUploadProgress(Math.min(100, Math.round((progressEvent.loaded * 100) / total)));
+      }
+    },
   });
   if (import.meta.env.DEV) {
     const rawData = res.data?.data || {};

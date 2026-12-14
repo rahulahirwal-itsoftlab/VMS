@@ -24,7 +24,6 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "../../context/AuthContext";
 import { PERMISSIONS, hasPermission, normalizeRoleKey } from "../../config/permissions";
-import { isWarehouseAuthenticated } from "../Warehouse/warehouseAuth";
 import {
   RECEIPT_STATUS_OPTIONS,
   fetchReceiptAttachmentBlob,
@@ -68,11 +67,10 @@ export default function ReceiptDocuments() {
 
   const isWarehouseRoute = location.pathname.startsWith("/warehouse");
   const baseRoute = isWarehouseRoute ? "/warehouse/receipt-documents" : "/receipt-documents";
-  const isWarehouseSession = !user && isWarehouseAuthenticated();
   const roleKey = normalizeRoleKey(user?.role);
   const isAdminPortal = !isWarehouseRoute && roleKey === "SUPER_ADMIN";
-  const canManage = isWarehouseSession || hasPermission(user, PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS);
-  const canVerify = !isWarehouseSession && hasPermission(user, PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS);
+  const canManage = hasPermission(user, PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS);
+  const canVerify = hasPermission(user, PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS);
   const actionBtnClass = isAdminPortal
     ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0090B8] cursor-pointer"
     : "rounded-lg p-1.5 cursor-pointer";

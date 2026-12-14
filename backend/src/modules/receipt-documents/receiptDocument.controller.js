@@ -45,6 +45,11 @@ class ReceiptDocumentController {
     return sendSuccess(res, 200, pos, 'Eligible Purchase Orders fetched.');
   });
 
+  getActiveWarehouses = asyncHandler(async (_req, res) => {
+    const warehouses = await receiptDocumentService.getActiveWarehouses();
+    return sendSuccess(res, 200, warehouses, 'Active warehouses fetched.');
+  });
+
   getPurchaseOrderReceivingContext = asyncHandler(async (req, res) => {
     const data = await receiptDocumentService.getPurchaseOrderReceivingDetails(
       req.params.poId,

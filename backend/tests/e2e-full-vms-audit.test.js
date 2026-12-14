@@ -83,6 +83,7 @@ const UUIDS = {
   TL: 'a1000000-0000-4000-8000-000000000003',
   MGR: 'a1000000-0000-4000-8000-000000000004',
   FH: 'a1000000-0000-4000-8000-000000000005',
+  WH: 'a1000000-0000-4000-8000-000000000006',
   VENDOR_1: 'b1000000-0000-4000-8000-000000000001',
   VENDOR_2: 'b1000000-0000-4000-8000-000000000002',
   WAREHOUSE_1: 'c1000000-0000-4000-8000-000000000001',
@@ -109,12 +110,13 @@ const USERS = {
   [UUIDS.TL]: { id: UUIDS.TL, email: 'test.tl@vms.test', role: ROLES.TEAM_LEAD, first_name: 'Test', last_name: 'TeamLead', status: 'ACTIVE', deleted_at: null, must_change_password: false },
   [UUIDS.MGR]: { id: UUIDS.MGR, email: 'test.mgr@vms.test', role: ROLES.MANAGER, first_name: 'Test', last_name: 'Manager', status: 'ACTIVE', deleted_at: null, must_change_password: false },
   [UUIDS.FH]: { id: UUIDS.FH, email: 'test.fh@vms.test', role: ROLES.FINANCE_HEAD, first_name: 'Test', last_name: 'FinanceHead', status: 'ACTIVE', deleted_at: null, must_change_password: false },
+  [UUIDS.WH]: { id: UUIDS.WH, email: 'test.wh@vms.test', role: ROLES.WAREHOUSE, first_name: 'Test', last_name: 'WarehouseManager', status: 'ACTIVE', deleted_at: null, must_change_password: false },
 };
 
 const tokenFor = (u) => generateAuthTokens(u.id, u.role).accessToken;
 
-test('RBAC Parity - backend and frontend role permissions align across all 5 canonical roles', () => {
-  for (const role of [ROLES.CASE_MANAGER, ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD]) {
+test('RBAC Parity - backend and frontend role permissions align across all canonical roles including Warehouse Manager', () => {
+  for (const role of [ROLES.CASE_MANAGER, ROLES.TEAM_LEAD, ROLES.MANAGER, ROLES.FINANCE_HEAD, ROLES.WAREHOUSE]) {
     const bSet = new Set(BACKEND_ROLE_PERMISSIONS[role]);
     const fSet = new Set(FRONTEND_ROLE_PERMISSIONS[role]);
     assert.deepEqual([...bSet].sort(), [...fSet].sort(), `Permissions mismatch for ${role}`);
@@ -123,27 +125,35 @@ test('RBAC Parity - backend and frontend role permissions align across all 5 can
   assert.equal(FRONTEND_ROLE_PERMISSIONS[ROLES.SUPER_ADMIN].includes('VIEW_APPROVALS'), true);
 });
 
-test('Security & Warehouse Auth - unauthenticated /api/v1/warehouse requests are rejected with 401 while explicit demo header succeeds', async () => {
-  const origUserFindFirst = prisma.user.findFirst;
+test('Security & Warehouse Auth - unauthenticated and legacy x-warehouse-demo requests are rejected with 401 while Warehouse Manager JWT succeeds', async () => {
+  const origUserFindUnique = prisma.user.findUnique;
   const origWarehouseFindMany = prisma.warehouse.findMany;
   const origWarehouseCount = prisma.warehouse.count;
 
-  prisma.user.findFirst = async () => USERS[UUIDS.ADMIN];
+  prisma.user.findUnique = async ({ where }) => USERS[where?.id] || null;
   prisma.warehouse.findMany = async () => [{ id: UUIDS.WAREHOUSE_1, code: 'WH-TEST-01', name: 'Test Main Warehouse', is_active: true }];
   prisma.warehouse.count = async () => 1;
 
   try {
     const unauth = await invokeApp({ method: 'GET', url: '/api/v1/warehouse/warehouses' });
-    assert.equal(unauth.status, 401, 'Unauthenticated request without JWT or demo header must return 401');
+    assert.equal(unauth.status, 401, 'Unauthenticated request without JWT must return 401');
 
     const demoRes = await invokeApp({
       method: 'GET',
       url: '/api/v1/warehouse/warehouses',
       headers: { 'x-warehouse-demo': 'true' },
     });
-    assert.equal(demoRes.status, 200, 'Explicit x-warehouse-demo header should authenticate Warehouse demo portal');
+    assert.equal(demoRes.status, 401, 'Legacy x-warehouse-demo header must be rejected with 401');
+
+    const whToken = tokenFor(USERS[UUIDS.WH]);
+    const whRes = await invokeApp({
+      method: 'GET',
+      url: '/api/v1/warehouse/warehouses',
+      headers: { authorization: `Bearer ${whToken}` },
+    });
+    assert.equal(whRes.status, 200, 'Authenticated Warehouse Manager JWT should access /api/v1/warehouse/warehouses');
   } finally {
-    prisma.user.findFirst = origUserFindFirst;
+    prisma.user.findUnique = origUserFindUnique;
     prisma.warehouse.findMany = origWarehouseFindMany;
     prisma.warehouse.count = origWarehouseCount;
   }

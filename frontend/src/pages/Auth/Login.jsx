@@ -14,6 +14,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import { toast } from "sonner";
 import { getDashboardPathForRole } from "../../config/roleDashboard";
+import { ROLES, ROLE_LABELS, canAccessPath, normalizeRoleKey } from "../../config/permissions";
 import { AUTH_SESSION_CLEARED_EVENT, consumeSessionExpiredReason } from "../../services/authSession";
 import authBgLight from "../../assets/auth-bg-light.png";
 
@@ -40,10 +41,22 @@ const Login = () => {
   const { login, user, isAuthenticated, bootstrapping } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
-  const queryRedirect = new URLSearchParams(location.search).get("redirect");
-  const queryFrom = new URLSearchParams(location.search).get("from");
+  const searchParams = new URLSearchParams(location.search);
+  const queryRedirect = searchParams.get("redirect");
+  const queryFrom = searchParams.get("from");
+  const queryRole = normalizeRoleKey(searchParams.get("role") || "");
+  const ROLE_OPTIONS = [
+    { value: ROLES.SUPER_ADMIN, label: ROLE_LABELS[ROLES.SUPER_ADMIN] },
+    { value: ROLES.CASE_MANAGER, label: ROLE_LABELS[ROLES.CASE_MANAGER] },
+    { value: ROLES.TEAM_LEAD, label: ROLE_LABELS[ROLES.TEAM_LEAD] },
+    { value: ROLES.MANAGER, label: ROLE_LABELS[ROLES.MANAGER] },
+    { value: ROLES.FINANCE_HEAD, label: ROLE_LABELS[ROLES.FINANCE_HEAD] },
+    { value: ROLES.WAREHOUSE, label: ROLE_LABELS[ROLES.WAREHOUSE] },
+  ];
+  const initialRole = ROLE_OPTIONS.some((r) => r.value === queryRole) ? queryRole : "";
   const preservedRoute = queryRedirect || queryFrom;
-  const getSanitizedRoute = (rawRoute, role) => {
+  const getSanitizedRoute = (rawRoute, authUser) => {
+    const role = typeof authUser === "string" ? authUser : authUser?.role;
     const fallback = getDashboardPathForRole(role);
     if (!rawRoute || typeof rawRoute !== "string") return fallback;
     const trimmed = rawRoute.trim();
@@ -56,12 +69,15 @@ const Login = () => {
     ) {
       return fallback;
     }
+    if (typeof authUser === "object" && authUser && !canAccessPath(authUser, trimmed)) {
+      return fallback;
+    }
     return trimmed;
   };
 
   useEffect(() => {
     if (!bootstrapping && isAuthenticated && user) {
-      const targetRoute = getSanitizedRoute(preservedRoute, user.role);
+      const targetRoute = getSanitizedRoute(preservedRoute, user);
       navigate(targetRoute, { replace: true });
     }
   }, [bootstrapping, isAuthenticated, navigate, preservedRoute, user]);
@@ -78,6 +94,7 @@ const Login = () => {
   const formRef = useRef(null);
   const userInteractedRef = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [selectedRole, setSelectedRole] = useState(initialRole);
   const [formData, setFormData] = useState({
     email: "",
     password: "",
@@ -143,7 +160,7 @@ const Login = () => {
     setIsSubmitting(true);
 
     try {
-      const result = await login(formData);
+      const result = await login({ ...formData, ...(selectedRole ? { selectedRole } : {}) });
 
       if (result.success) {
         if (result.requiresPasswordChange) {
@@ -151,7 +168,7 @@ const Login = () => {
           navigate("/change-temporary-password", { replace: true });
           return;
         }
-        const targetRoute = getSanitizedRoute(preservedRoute, result.user?.role);
+        const targetRoute = getSanitizedRoute(preservedRoute, result.user);
         navigate(targetRoute, { replace: true });
       } else {
         setError(result.message);
@@ -357,6 +374,49 @@ const Login = () => {
 
             {/* Form Fields */}
             <form ref={formRef} onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
+              {/* Role Selection */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    Portal Role
+                  </label>
+                  {selectedRole && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedRole("");
+                        setError("");
+                      }}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {ROLE_OPTIONS.map((roleOpt) => {
+                    const active = selectedRole === roleOpt.value;
+                    return (
+                      <button
+                        key={roleOpt.value}
+                        type="button"
+                        onClick={() => {
+                          userInteractedRef.current = true;
+                          setSelectedRole((prev) => (prev === roleOpt.value ? "" : roleOpt.value));
+                          setError("");
+                        }}
+                        className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition-all cursor-pointer truncate ${
+                          active
+                            ? "border-[#0090B8] bg-[#0090B8]/10 text-[#007799] dark:border-[#00E5FF] dark:bg-[#00E5FF]/15 dark:text-[#00E5FF] shadow-xs"
+                            : "border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"
+                        }`}
+                      >
+                        {roleOpt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               {/* Email Field */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
@@ -444,7 +504,7 @@ const Login = () => {
                 disabled={isSubmitting}
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0090B8] hover:bg-[#007799] active:bg-[#006080] font-bold text-sm text-white shadow-lg shadow-[#0090B8]/25 transition-all disabled:opacity-60 cursor-pointer mt-2"
               >
-                <span>{isSubmitting ? "Authenticating..." : "Sign in to Dashboard"}</span>
+                <span>{isSubmitting ? "Authenticating..." : selectedRole ? `Sign in as ${ROLE_LABELS[selectedRole]}` : "Sign in to Dashboard"}</span>
                 <ArrowRight size={16} />
               </motion.button>
             </form>

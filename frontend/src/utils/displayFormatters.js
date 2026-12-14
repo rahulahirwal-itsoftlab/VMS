@@ -1,4 +1,4 @@
-import { ROLES, ROLE_LABELS } from "../config/permissions";
+import { ROLES, ROLE_LABELS } from "../config/permissions.js";
 
 export const titleCaseWords = (value = "") =>
   String(value)
@@ -17,6 +17,9 @@ export const formatRoleLabel = (role = "") => {
   if (normalizedKey === ROLES.SUPER_ADMIN || normalizedKey === "SUPERADMIN") {
     return ROLE_LABELS[ROLES.SUPER_ADMIN];
   }
+  if (normalizedKey === ROLES.WAREHOUSE || normalizedKey === "WAREHOUSE_MANAGER" || normalizedKey === "WAREHOUSE_ADMIN") {
+    return ROLE_LABELS[ROLES.WAREHOUSE];
+  }
   return ROLE_LABELS[normalizedKey] || ROLE_LABELS[trimmed] || titleCaseWords(trimmed.replaceAll("_", " "));
 };
 
@@ -30,7 +33,7 @@ export const formatEnumLabel = (value = "") => {
   return titleCaseWords(strValue.replaceAll("_", " "));
 };
 
-const ROLE_VALUE_PATTERN = /^(SUPER_ADMIN|CASE_MANAGER|TEAM_LEAD|MANAGER|FINANCE_HEAD)$/;
+const ROLE_VALUE_PATTERN = /^(SUPER_ADMIN|CASE_MANAGER|TEAM_LEAD|MANAGER|FINANCE_HEAD|WAREHOUSE|WAREHOUSE_MANAGER)$/;
 
 export const formatRoleValuesDeep = (value) => {
   if (Array.isArray(value)) {

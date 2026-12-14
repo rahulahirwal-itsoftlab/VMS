@@ -2,7 +2,6 @@ import express from 'express';
 import { protect } from '../../middleware/auth.middleware.js';
 import authorize from '../../middleware/authorize.middleware.js';
 import validate from '../../middleware/validate.middleware.js';
-import prisma from '../../config/prisma.js';
 import warehouseController from './warehouse.controller.js';
 import {
   createWarehouseSchema,
@@ -24,7 +23,7 @@ import {
   reportQuerySchema,
   idParamSchema,
 } from './warehouse.validation.js';
-import { attachPermissions, PERMISSION_KEYS } from '../auth/role-permissions.js';
+import { PERMISSION_KEYS } from '../auth/role-permissions.js';
 import { ROLES } from '../../zodSchema/index.js';
 
 const router = express.Router();
@@ -33,7 +32,7 @@ const ALL_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
-  ROLES.CASE_MANAGER,
+  ROLES.WAREHOUSE,
 ];
 
 const ADMIN_ONLY = [
@@ -45,6 +44,7 @@ const ITEM_MANAGE_ROLES = [
   PERMISSION_KEYS.MANAGE_ITEMS,
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
+  ROLES.WAREHOUSE,
 ];
 
 const INWARD_OUTWARD_ROLES = [
@@ -52,7 +52,7 @@ const INWARD_OUTWARD_ROLES = [
   PERMISSION_KEYS.MANAGE_STOCK_OUTWARD,
   ROLES.SUPER_ADMIN,
   ROLES.TEAM_LEAD,
-  ROLES.CASE_MANAGER,
+  ROLES.WAREHOUSE,
 ];
 
 const TRANSFER_CREATE_ROLES = [
@@ -60,7 +60,7 @@ const TRANSFER_CREATE_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
-  ROLES.CASE_MANAGER,
+  ROLES.WAREHOUSE,
 ];
 
 const TRANSFER_APPROVE_ROLES = [
@@ -75,6 +75,7 @@ const TRANSFER_DISPATCH_RECEIVE_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
+  ROLES.WAREHOUSE,
 ];
 
 const ADJUSTMENT_REQUEST_ROLES = [
@@ -82,7 +83,7 @@ const ADJUSTMENT_REQUEST_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
-  ROLES.CASE_MANAGER,
+  ROLES.WAREHOUSE,
 ];
 
 const ADJUSTMENT_APPROVE_ROLES = [
@@ -96,37 +97,11 @@ const REPORT_ROLES = [
   ROLES.SUPER_ADMIN,
   ROLES.MANAGER,
   ROLES.TEAM_LEAD,
+  ROLES.WAREHOUSE,
 ];
 
-// Demo authentication fallback for static warehouse demo login
-const warehouseAuth = async (req, res, next) => {
-  // If authorization Bearer token is provided, verify via standard protect
-  if (req.headers.authorization || req.cookies?.vms_access_token) {
-    return protect(req, res, next);
-  }
-
-  // If static demo header is present or request comes to warehouse without Bearer token
-  if (req.headers['x-warehouse-demo'] === 'true') {
-    try {
-      const adminUser = await prisma.user.findFirst({
-        where: { role: 'SUPER_ADMIN', status: 'ACTIVE', deleted_at: null },
-        select: { id: true, email: true, role: true, first_name: true, last_name: true, status: true },
-      });
-      if (adminUser) {
-        req.user = attachPermissions(adminUser);
-        req.isWarehouseDemo = true;
-        return next();
-      }
-    } catch {
-      // fallback to protect
-    }
-  }
-
-  return protect(req, res, next);
-};
-
-// All warehouse routes require authentication (or demo static auth)
-router.use(warehouseAuth);
+// All warehouse routes require valid JWT authentication
+router.use(protect);
 
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 router.get('/dashboard/summary', authorize([PERMISSION_KEYS.VIEW_WAREHOUSE, ...ALL_ROLES]), warehouseController.getDashboardSummary);

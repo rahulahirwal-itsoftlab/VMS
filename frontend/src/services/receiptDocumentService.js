@@ -1,28 +1,5 @@
 import api from '../api/axios';
-import { isWarehouseAuthenticated } from '../pages/Warehouse/warehouseAuth';
-
-const getReceiptHeaders = () => {
-  const hasJwt = Boolean(
-    localStorage.getItem('vms_access_token') || sessionStorage.getItem('vms_access_token'),
-  );
-  if (!hasJwt && isWarehouseAuthenticated()) {
-    return { 'x-warehouse-demo': 'true' };
-  }
-  return {};
-};
-
-const requestConfig = (config = {}) => {
-  const demoHeaders = getReceiptHeaders();
-  const isDemo = Boolean(demoHeaders['x-warehouse-demo']);
-  return {
-    ...config,
-    ...(isDemo ? { __skipAuthRedirect: true, __skipAuthClear: true } : {}),
-    headers: {
-      ...demoHeaders,
-      ...(config?.headers || {}),
-    },
-  };
-};
+const requestConfig = (config = {}) => config;
 
 export const RECEIPT_STATUS_OPTIONS = [
   { value: 'DRAFT', label: 'Draft' },
@@ -75,6 +52,11 @@ export const getEligiblePurchaseOrders = async (search = '') => {
     '/v1/receipt-documents/eligible-purchase-orders',
     requestConfig({ params: search ? { search } : {} }),
   );
+  return res.data?.data || [];
+};
+
+export const getReceiptWarehouses = async () => {
+  const res = await api.get('/v1/receipt-documents/warehouses', requestConfig());
   return res.data?.data || [];
 };
 

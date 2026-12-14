@@ -1,5 +1,22 @@
-import { randomUUID } from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { createHash, randomUUID } from 'crypto';
 import prisma from '../../config/prisma.js';
+import { INVOICE_UPLOAD_DIR } from './invoice.upload.js';
+
+const sha256File = (file) => {
+  try {
+    if (file?.path && fs.existsSync(file.path)) {
+      return createHash('sha256').update(fs.readFileSync(file.path)).digest('hex');
+    }
+    if (Buffer.isBuffer(file?.buffer)) {
+      return createHash('sha256').update(file.buffer).digest('hex');
+    }
+  } catch {
+    // ignore read/hash failure
+  }
+  return null;
+};
 
 // ─── Structured OCR log helper ─────────────────────────────────────────────────
 const OCR_DEBUG_ENABLED = () =>
@@ -427,6 +444,149 @@ class InvoiceOcrPersistenceService {
       user?.role || null,
     );
     return rows?.[0] || null;
+  }
+
+  async findDuplicateUploadedDocument({ file, user }) {
+    const fileSize = Number(file?.size || 0);
+    const originalFileName = String(file?.originalname || '').trim();
+    if (!Number.isFinite(fileSize) || fileSize <= 0) return null;
+
+    const candidates = await prisma.$queryRawUnsafe(
+      `SELECT id, original_file_name, stored_file_name, file_reference, file_size, processing_status, ocr_status, uploaded_at
+         FROM ocr_documents
+        WHERE deleted_at IS NULL
+          AND file_size = $1
+          AND ($2::text IS NULL OR uploaded_by_id = $2)
+        ORDER BY uploaded_at DESC
+        LIMIT 25`,
+      fileSize,
+      user?.id || null,
+    );
+
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+
+    const incomingHash = sha256File(file);
+    for (const candidate of candidates) {
+      if (candidate.stored_file_name) {
+        const storedPath = path.join(INVOICE_UPLOAD_DIR, candidate.stored_file_name);
+        if (incomingHash && fs.existsSync(storedPath)) {
+          const candidateHash = sha256File({ path: storedPath });
+          if (candidateHash && candidateHash === incomingHash) {
+            return candidate;
+          }
+          continue;
+        }
+      }
+      if (
+        originalFileName &&
+        String(candidate.original_file_name || '').toLowerCase() === originalFileName.toLowerCase()
+      ) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  async listUploadedDocuments(user, { page = 1, limit = 20 } = {}) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
+    const offset = (safePage - 1) * safeLimit;
+
+    const [rows, countRows] = await Promise.all([
+      prisma.$queryRawUnsafe(
+        `SELECT d.*,
+                draft.id AS draft_id,
+                draft.draft_status,
+                draft.ocr_status AS draft_ocr_status,
+                draft.ocr_confidence AS draft_ocr_confidence,
+                draft.invoice_id AS draft_invoice_id,
+                draft.matched_vendor_id,
+                draft.matched_purchase_order_id,
+                draft.selected_grn_id,
+                draft.structured_data,
+                draft.duplicate_invoice,
+                inv.invoice_number AS linked_invoice_number,
+                inv.status AS linked_invoice_status
+           FROM ocr_documents d
+           LEFT JOIN LATERAL (
+             SELECT *
+               FROM ocr_invoice_drafts dr
+              WHERE dr.ocr_document_id = d.id
+                AND dr.deleted_at IS NULL
+              ORDER BY dr.created_at DESC
+              LIMIT 1
+           ) draft ON TRUE
+           LEFT JOIN invoices inv
+             ON inv.id = COALESCE(d.invoice_id, draft.invoice_id)
+            AND inv.deleted_at IS NULL
+          WHERE d.deleted_at IS NULL
+            AND ($1::text IS NULL OR d.uploaded_by_id = $1 OR $2::text IN ('SUPER_ADMIN','FINANCE_HEAD'))
+          ORDER BY d.uploaded_at DESC
+          LIMIT $3 OFFSET $4`,
+        user?.id || null,
+        user?.role || null,
+        safeLimit,
+        offset,
+      ),
+      prisma.$queryRawUnsafe(
+        `SELECT COUNT(*)::int AS total
+           FROM ocr_documents d
+          WHERE d.deleted_at IS NULL
+            AND ($1::text IS NULL OR d.uploaded_by_id = $1 OR $2::text IN ('SUPER_ADMIN','FINANCE_HEAD'))`,
+        user?.id || null,
+        user?.role || null,
+      ),
+    ]);
+
+    const total = Number(countRows?.[0]?.total || 0);
+    return {
+      documents: (rows || []).map((row) => {
+        const structured = row.structured_data && typeof row.structured_data === 'object' ? row.structured_data : {};
+        const header = structured.header || {};
+        const vendor = structured.vendor || {};
+        const references = structured.references || {};
+        const totals = structured.totals || {};
+        const linkedInvoiceId = row.invoice_id || row.draft_invoice_id || null;
+        return {
+          id: row.id,
+          ocrDocumentId: row.id,
+          draftId: row.draft_id || null,
+          fileName: row.original_file_name,
+          storedFileName: row.stored_file_name,
+          fileUrl: row.file_reference,
+          fileAccessUrl: `/api/v1/invoices/ocr/${row.id}/file`,
+          mimeType: row.mime_type || row.file_type || 'application/pdf',
+          fileSize: Number(row.file_size || 0),
+          processingStatus: row.processing_status,
+          ocrStatus: row.draft_ocr_status || row.ocr_status,
+          draftStatus: row.draft_status || null,
+          ocrConfidence: row.ocr_confidence !== null && row.ocr_confidence !== undefined
+            ? Number(row.ocr_confidence)
+            : row.draft_ocr_confidence !== null && row.draft_ocr_confidence !== undefined
+              ? Number(row.draft_ocr_confidence)
+              : null,
+          errorMessage: row.error_message || null,
+          uploadedAt: row.uploaded_at,
+          invoiceId: linkedInvoiceId,
+          linkedInvoiceNumber: row.linked_invoice_number || null,
+          linkedInvoiceStatus: row.linked_invoice_status || null,
+          isVerifiedInvoice: Boolean(linkedInvoiceId && row.linked_invoice_status === 'APPROVED'),
+          duplicateInvoice: row.duplicate_invoice || null,
+          extractedSummary: {
+            invoiceNumber: header.invoiceNumber || null,
+            invoiceDate: header.invoiceDate || null,
+            vendorName: vendor.vendorName || vendor.name || null,
+            poNumber: references.poNumber || null,
+            grandTotal: totals.grandTotal ?? null,
+            currency: header.currency || totals.currency || null,
+          },
+        };
+      }),
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+    };
   }
 }
 

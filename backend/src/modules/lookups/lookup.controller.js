@@ -1,16 +1,17 @@
 import prisma from '../../config/prisma.js';
 import asyncHandler from '../../middleware/asyncHandler.middleware.js';
-import { ROLES } from '../../zodSchema/index.js';
+import { ROLES, ROLE_LABELS } from '../../zodSchema/auth.model.js';
 import { USER_ACCOUNT_STATUS } from '../users/user-status.constants.js';
 import { VENDOR_APPROVAL_STATUS, VENDOR_STATUS } from '../vendors/vendor.constants.js';
 import { COMPANY_CONFIG } from '../../config/company.js';
 import { ROLE_HIERARCHY } from '../users/user-role-hierarchy.constants.js';
 
-const formatRoleLabel = (role) =>
+const formatRoleLabel = (role) => ROLE_LABELS[role] || (
   String(role || '')
     .toLowerCase()
     .replaceAll('_', ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+  );
 
 const canRequesterAssignRole = (requesterRole, targetRole) => {
   if (requesterRole === ROLES.SUPER_ADMIN) return true;

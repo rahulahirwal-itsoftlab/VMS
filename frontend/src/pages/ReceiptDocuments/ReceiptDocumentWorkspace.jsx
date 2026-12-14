@@ -33,8 +33,6 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "../../context/AuthContext";
 import { PERMISSIONS, hasPermission, normalizeRoleKey } from "../../config/permissions";
-import { isWarehouseAuthenticated } from "../Warehouse/warehouseAuth";
-import { getWarehouses } from "../../services/warehouseService";
 import {
   ATTACHMENT_CATEGORY_OPTIONS,
   GOODS_CONDITION_OPTIONS,
@@ -48,6 +46,7 @@ import {
   getReceiptApprovalConfig,
   getReceiptDocumentById,
   getReceiptInvoiceComparison,
+  getReceiptWarehouses,
   holdReceiptDocument,
   rejectReceiptDocument,
   retryReceiptInventoryPosting,
@@ -151,9 +150,8 @@ export default function ReceiptDocumentWorkspace() {
   const isWarehouseRoute = location.pathname.startsWith("/warehouse");
   const baseRoute = isWarehouseRoute ? "/warehouse/receipt-documents" : "/receipt-documents";
 
-  const isWarehouseSession = !user && isWarehouseAuthenticated();
   const roleKey = normalizeRoleKey(user?.role);
-  const canManage = isWarehouseSession || hasPermission(user, PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS);
+  const canManage = hasPermission(user, PERMISSIONS.MANAGE_RECEIPT_DOCUMENTS);
   const canVerifyPermission = hasPermission(user, PERMISSIONS.VERIFY_RECEIPT_DOCUMENTS);
 
   const [loading, setLoading] = useState(true);
@@ -221,7 +219,7 @@ export default function ReceiptDocumentWorkspace() {
     setWarehousesLoading(true);
     setWarehousesError("");
     try {
-      const whRes = await getWarehouses({ status: "ACTIVE", limit: 200 });
+      const whRes = await getReceiptWarehouses();
       const activeList = extractActiveWarehouses(whRes);
       setWarehouses(activeList);
       return activeList;
@@ -242,7 +240,7 @@ export default function ReceiptDocumentWorkspace() {
     try {
       const [pos, , cfg] = await Promise.all([
         getEligiblePurchaseOrders().catch(() => []),
-        canManage || isWarehouseSession ? fetchActiveWarehouses() : Promise.resolve([]),
+        canManage ? fetchActiveWarehouses() : Promise.resolve([]),
         getReceiptApprovalConfig().catch(() => null),
       ]);
       setEligiblePOs(Array.isArray(pos) ? pos : []);
@@ -250,7 +248,7 @@ export default function ReceiptDocumentWorkspace() {
     } catch {
       // Non-fatal
     }
-  }, [canManage, fetchActiveWarehouses, isWarehouseSession]);
+  }, [canManage, fetchActiveWarehouses]);
 
   useEffect(() => {
     if (!warehouseDropdownOpen) return undefined;
@@ -637,7 +635,6 @@ export default function ReceiptDocumentWorkspace() {
   const canCurrentUserVerify = Boolean(
     receipt &&
       canVerifyPermission &&
-      !isWarehouseSession &&
       isVerifiableStatus &&
       (roleKey === "SUPER_ADMIN" ||
         ((!requiredApprovalRole || requiredApprovalRole === roleKey) &&

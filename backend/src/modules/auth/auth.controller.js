@@ -37,13 +37,14 @@ class AuthController {
    */
   login = asyncHandler(async (req, res) => {
     console.log("[AUTH] Login request received");
-    const { email, password } = req.body;
+    const { email, password, selectedRole } = req.body;
     const result = await authService.login(
       email,
       password,
       {
         userAgent: req.headers['user-agent'],
         ipAddress: req.ip,
+        selectedRole,
       },
     );
     if (result.requiresPasswordChange) {

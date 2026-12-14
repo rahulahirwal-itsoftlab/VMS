@@ -776,6 +776,26 @@ class ReceiptDocumentService {
     };
   }
 
+  async getActiveWarehouses() {
+    const warehouses = await prisma.warehouse.findMany({
+      where: { status: 'ACTIVE' },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        city: true,
+        state: true,
+        status: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return warehouses.map((w) => ({
+      ...w,
+      location: [w.city, w.state].filter(Boolean).join(', ') || '',
+    }));
+  }
+
   async getFilterOptions() {
     const [vendors, warehouses, departmentsRows] = await Promise.all([
       prisma.vendor.findMany({

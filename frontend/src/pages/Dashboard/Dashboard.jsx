@@ -1,3 +1,4 @@
+import { Navigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { ROLES } from "../../config/permissions";
 
@@ -27,6 +28,9 @@ const Dashboard = () => {
 
     case ROLES.MANAGER:
       return <ManagerDashboard />;
+
+    case ROLES.WAREHOUSE:
+      return <Navigate to="/warehouse" replace />;
 
     default:
       return <AdminDashboard />;

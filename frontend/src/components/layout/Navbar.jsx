@@ -18,11 +18,7 @@ import {
   markRead,
 } from "../../services/notificationService";
 import { formatRoleLabel } from "../../utils/displayFormatters";
-import {
-  isWarehouseAuthenticated,
-  logoutWarehouse,
-  getWarehouseUser,
-} from "../../pages/Warehouse/warehouseAuth";
+import { getDashboardPathForRole } from "../../config/roleDashboard";
 
 const Navbar = () => {
   const { user, logout } = useAuth();
@@ -40,11 +36,10 @@ const Navbar = () => {
   const notifRef = useRef(null);
   const profileRef = useRef(null);
 
-  const warehouseDemoUser = !user && isWarehouseAuthenticated() ? getWarehouseUser() : null;
-  const activeUser = user || warehouseDemoUser;
+  const activeUser = user;
 
   const displayName = activeUser?.name || `${activeUser?.first_name ?? ""} ${activeUser?.last_name ?? ""}`.trim() || activeUser?.email || "User";
-  const roleLabel = warehouseDemoUser ? "Warehouse Admin" : formatRoleLabel(activeUser?.role);
+  const roleLabel = formatRoleLabel(activeUser?.role);
   const showNotificationBadge = Number.isFinite(unreadCount) && unreadCount > 0;
   const notificationBadge = unreadCount > 99 ? "99+" : unreadCount;
 
@@ -100,7 +95,7 @@ const Navbar = () => {
 
         {/* Mobile Logo Title */}
         <div
-          onClick={() => navigate(warehouseDemoUser ? "/warehouse" : "/dashboard")}
+          onClick={() => navigate(getDashboardPathForRole(user?.role))}
           className="flex md:hidden items-center gap-2 cursor-pointer"
         >
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-sm overflow-hidden">
@@ -113,7 +108,7 @@ const Navbar = () => {
 
         {/* Brand Logo for Desktop Header */}
         <div
-          onClick={() => navigate(warehouseDemoUser ? "/warehouse" : "/dashboard")}
+          onClick={() => navigate(getDashboardPathForRole(user?.role))}
           className="hidden md:flex items-center gap-2.5 cursor-pointer group"
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white shadow-md group-hover:scale-105 transition-transform overflow-hidden">
@@ -248,16 +243,16 @@ const Navbar = () => {
               <div className="border-b border-slate-100 dark:border-slate-800 px-3 py-2.5">
                 <p className="text-xs font-bold text-slate-900 dark:text-slate-100">{displayName}</p>
                 <p className="text-[11px] text-slate-400">{activeUser?.email}</p>
+                {roleLabel && (
+                  <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[#0090B8] dark:text-[#00E5FF]">
+                    {roleLabel}
+                  </p>
+                )}
               </div>
 
               <button
                 onClick={async () => {
                   setProfileDropdownOpen(false);
-                  if (warehouseDemoUser) {
-                    logoutWarehouse();
-                    navigate("/warehouse/login");
-                    return;
-                  }
                   await logout();
                   navigate("/login", { replace: true });
                 }}

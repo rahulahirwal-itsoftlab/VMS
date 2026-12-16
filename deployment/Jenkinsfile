@@ -241,6 +241,8 @@ pipeline {
                                     --region "${AWS_REGION}" \
                                     --environment-variables-override \
                                         name=ENVIRONMENT,value=${ENVIRONMENT},type=PLAINTEXT \
+                                        name=BACKEND_ECR_REPOSITORY,value=${BACKEND_ECR_REPOSITORY},type=PLAINTEXT \
+                                        name=FRONTEND_ECR_REPOSITORY,value=${FRONTEND_ECR_REPOSITORY},type=PLAINTEXT \
                                         name=PROJECT_NAME,value=${PROJECT_NAME},type=PLAINTEXT \
                                         name=GIT_TAG,value=${TAG_NAME},type=PLAINTEXT \
                                         name=BACKEND_TAG,value=${BACKEND_TAG},type=PLAINTEXT \
@@ -377,27 +379,21 @@ pipeline {
                     // Frontend Task Definition Variables
                     // ==========================================
 
-                    env.FRONTEND_TASK_FAMILY = "${FRONTEND_TASK_DEFINATION_FAMILY}"
-
-                    env.FRONTEND_CONTAINER_NAME = "${PROJECT_NAME}-frontend"
-
-                    env.FRONTEND_CONTAINER_PORT = "${FRONTEND_CONTAINER_PORT}"
-
                     env.FRONTEND_EXECUTION_ROLE = "arn:aws:iam::${AWS_ACCOUNT_ID}:role/ecsTaskExecutionRole"
 
                     env.FRONTEND_TASK_ROLE = "arn:aws:iam::${AWS_ACCOUNT_ID}:role/ecsTaskRole"
 
-                    env.FRONTEND_LOG_GROUP =  "/ecs/${FRONTEND_TASK_FAMILY}"
+                    env.FRONTEND_LOG_GROUP = "/ecs/${FRONTEND_TASK_DEFINATION_FAMILY}"
 
 
                     // ==========================================
                     // S3 Environment File ARN
                     // ==========================================
 
-                    env.FRONTEND_ENV_FILE_ARN = "arn:aws:s3:::its360-secure-env-file/${FRONTEND_SECRET_KEY}"
+                    env.FRONTEND_ENV_FILE_ARN = "arn:aws:s3:::${S3_ENV_BUCKET}/${FRONTEND_SECRET_KEY}"
 
 
-                    echo "📦 Task Family      : ${FRONTEND_TASK_FAMILY}"
+                    echo "📦 Task Family      : ${FRONTEND_TASK_DEFINATION_FAMILY}"
                     echo "📦 Container        : ${FRONTEND_CONTAINER_NAME}"
                     echo "📦 Image            : ${FRONTEND_IMAGE}"
                     echo "📦 Container Port   : ${FRONTEND_CONTAINER_PORT}"
@@ -412,7 +408,7 @@ pipeline {
                     sh """
         cat > frontend-task-definition.json <<EOF
     {
-        "family": "${FRONTEND_TASK_FAMILY}",
+        "family": "${FRONTEND_TASK_DEFINATION_FAMILY}",
 
         "executionRoleArn": "${FRONTEND_EXECUTION_ROLE}",
 
@@ -557,30 +553,24 @@ EOF
                     // Backend Task Definition Variables
                     // ==========================================
 
-                    env.BACKEND_TASK_FAMILY = "${BACKEND_TASK_DEFINATION_FAMILY}"
-
-                    env.BACKEND_CONTAINER_NAME = "${PROJECT_NAME}-backend"
-
-                    env.BACKEND_CONTAINER_PORT = "${BACKEND_CONTAINER_PORT}"
-
                     env.BACKEND_EXECUTION_ROLE = "arn:aws:iam::${AWS_ACCOUNT_ID}:role/ecsTaskExecutionRole"
                     env.BACKEND_TASK_ROLE = "arn:aws:iam::${AWS_ACCOUNT_ID}:role/ecsTaskRole"
 
-                    env.BACKEND_LOG_GROUP = "/ecs/${BACKEND_TASK_FAMILY}"
+                    env.BACKEND_LOG_GROUP = "/ecs/${BACKEND_TASK_DEFINATION_FAMILY}"
 
 
                     // ==========================================
                     // S3 Environment File ARN
                     // ==========================================
 
-                    env.BACKEND_ENV_FILE_ARN =  "arn:aws:s3:::its360-secure-env-file/${BACKEND_SECRET_KEY}"
+                    env.BACKEND_ENV_FILE_ARN = "arn:aws:s3:::${S3_ENV_BUCKET}/${BACKEND_SECRET_KEY}"
 
 
                     // ==========================================
                     // Display Configuration
                     // ==========================================
 
-                    echo "📦 Task Family       : ${BACKEND_TASK_FAMILY}"
+                    echo "📦 Task Family       : ${BACKEND_TASK_DEFINATION_FAMILY}"
                     echo "📦 Container         : ${BACKEND_CONTAINER_NAME}"
                     echo "📦 Image             : ${BACKEND_IMAGE}"
                     echo "📦 Container Port    : ${BACKEND_CONTAINER_PORT}"
@@ -596,7 +586,7 @@ EOF
     cat > backend-task-definition.json <<EOF
 
     {
-        "family": "${BACKEND_TASK_FAMILY}",
+        "family": "${BACKEND_TASK_DEFINATION_FAMILY}",
 
         "executionRoleArn": "${BACKEND_EXECUTION_ROLE}",
 
@@ -976,28 +966,10 @@ EOF
                         'BACKEND_TARGET_GROUP_ARN'
                     ]
 
-                    if (!env.AWS_REGION?.trim()) {
-                        error "AWS_REGION is missing"
-                    }
-
-                    if (!env.ECS_CLUSTER?.trim()) {
-                        error "ECS_CLUSTER is missing"
-                    }
-
-                    if (!env.FRONTEND_SERVICE?.trim()) {
-                        error "FRONTEND_SERVICE is missing"
-                    }
-
-                    if (!env.BACKEND_SERVICE?.trim()) {
-                        error "BACKEND_SERVICE is missing"
-                    }
-
-                    if (!env.FRONTEND_TARGET_GROUP_ARN?.trim()) {
-                        error "FRONTEND_TARGET_GROUP_ARN is missing"
-                    }
-
-                    if (!env.BACKEND_TARGET_GROUP_ARN?.trim()) {
-                        error "BACKEND_TARGET_GROUP_ARN is missing"
+                    for (varName in requiredVariables) {
+                        if (!env."${varName}"?.trim()) {
+                            error "${varName} is missing"
+                        }
                     }
 
                     echo "✅ All required environment variables are available."
